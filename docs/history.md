@@ -1,5 +1,9 @@
 # 变更历史
 
+## 2026-11-29 · M3 四格追加真评
+
+- 对 C2-pressure、C1-transfer、C3-interrupt、C4-prereq 四段已完成公开对话运行 OpenRouter `e1-binary-v3` 裁判，分别为 **4/8、6/8、5/10、3/6**（合计 18/32）。24 次请求、98,304 requested output tokens；4/4 settled、0 failed，`--verify-run` 返回 `verified=true`、`complete=true`。结果只描述本组样本，不外推为总体教学质量结论。原件见 `m3/live-issue7-merged/`。
+
 ## 2026-11-26 · M3 双项目真评测闭环与收官
 
 - 交付纯引擎 `EvidenceMessage[]` 裁判投影与只读 SQLite 导出 CLI（`dbfb75a`）、4 场景对抗预演与单场景/全局 POST 预算守卫（`9f876a3`、`befdf6a`），并在 `eduharness-ts@1208959` 补齐 `--judge-only` 外部公开对话评分入口。

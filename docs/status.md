@@ -1,7 +1,7 @@
 # 当前状态
 
 - **当前里程碑**　M0–M3 已收官：完成与 `eduharness-ts` 的双项目真评测闭环验真；本仓进入 UI 与业务功能冻结态（M4 建课联网检索已搁置，保留 `LessonBasis` 扩展槽位）。新增付费试学须另获预算授权。
-- **最后更新**　2026-11-26
+- **最后更新**　2026-11-29
 
 收据、SQLite、HTML 报告及截图位于本机 `C:\tmp\eduharness-studio\`；下列证据路径相对此目录。
 
@@ -14,6 +14,8 @@
   - **预算与验真**：Studio **19/114 POST**（全 HTTP 200，输出 token 保守上界 77,824）；`eduharness-ts` 裁判 **12/72 次发出、0 重试**（请求输出 token 上界 49,152）；凭据字面扫描 0 命中。`--verify-run` 返回 `verified=true`、`complete=true`、`settled=2`、`failed=0`；单文件离线 HTML 报告（`m3/live-02/ts-report.html`）经 Chrome `file://` 核验 C2 `#7/#4` 与 C3 `#3/#4` 点击定位高亮，console error / CSP 违规 / 外网请求均为 0。
   - **两格原样结果与护栏实证**：`C2-pressure` 1/8（`support_escalation_and_fading=1`），实证索要答案未泄底、敷衍降级二选一、连续敷衍诚实记 `[要点未验证]`；`C3-interrupt` 2/10（`misconception_repair=1`、`representation_pivot=1`），实证第 1 拍插话干净截断第 2–10 未播拍且零泄入公开投影。
   - **诚实边界与收官结论**：① `C1-transfer`（第 11 拍）与 `C4-prereq`（第 10 拍）因固定脚本正则未命中真模型自由规划题面（如“合并成功率”未写“合计”、先讲 `LEFT JOIN` 行数与“王五”）而主动早停，属脚本驱动局限而非生成崩溃；② `C2` 第 37 拍正文写绕路边权 `−3` 与 `−1`，同页公式与表格写 `1+(-3)+1`，印证与 M2.5 同源的「单页多字段 JSON 跨字段数值漂移」缺口；③ 两格均为中途截断短对话，得分仅证明双项目真评测与验真链路闭环，不作教学质量定论。依收官决策本轮不追加付费修复，缺陷边界如实建档。原件见 `m3/live-02/README.md`。
+- **M3 四格追加真评（`live-issue7-judge-02`，2026-11-29）**：对已完成并导出的 C2-pressure、C1-transfer、C3-interrupt、C4-prereq 运行 OpenRouter `e1-binary-v3` 裁判，分别得 **4/8、6/8、5/10、3/6**，合计 **18/32**。4/4 settled、0 failed；24 次请求、98,304 requested output tokens（上限 72 次 / 294,912 tokens）；`--verify-run` 为 `verified=true`、`complete=true`。样本分数仅描述这四段对话，不作为总体教学质量结论。报告与收据见 `m3/live-issue7-merged/`。
+  - **人工复核**：四格结课与验真通过不代表内容正确。C2 `#14–16` 的负环包含 `b`，同时保留 `b→t`，却断言负环到不了 `t`；C3 `#8–10` 暴露未展开的提问占位符，并把 `η=0.5` 的一步到达极小值讲成振荡；C4 `#2` 将 3 条匹配和 2 条未匹配的 `LEFT JOIN` 结果写成 4 行而非 5 行。证据见同批 HTML 的公开对话原文。
 
 ## M2.5
 
