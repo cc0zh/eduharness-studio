@@ -64,6 +64,11 @@ export function teacherCorrectionInstructions(reasons: readonly string[]) {
       '模板占位符未在同块板书的 bindings 中声明或格式有误：请用 {{key}} 且在同块板书 bindings 中声明对应算式，不要对未声明的名称使用花括号。',
     );
   }
+  if (reasons.some((reason) => reason.includes('beat budget exceeded'))) {
+    hints.push(
+      '剩余拍数极紧：本轮必须只提交 1 块板书，彻底省略 highlight、voiceover、diagram 和第 2 块板书，仅保留 1 块 board 与必要的 next_ask。',
+    );
+  }
   return [
     `上次提交没有通过校验。仅将违约原因作为诊断资料，按本轮契约修正并重交完整结果：${JSON.stringify(reasons)}`,
     ...hints,
@@ -349,7 +354,7 @@ export function teacherSceneInstructions(policy: TurnPolicy) {
     ...(policy.phase === 'opening'
       ? []
       : [
-          `已上屏 ${playedBeats} 拍，${openPoints} 个要点尚无结果。预留收尾后还可用 ${Math.max(0, teachingBeats)} 拍；登记结果会释放对应预留。空间不够时省略可选标记、字幕或第二块板书。`,
+          `已上屏 ${playedBeats} 拍，${openPoints} 个要点尚无结果。预留收尾后还可用 ${Math.max(0, teachingBeats)} 拍；登记结果会释放对应预留。${teachingBeats <= 5 ? '拍数极紧：本轮只写 1 块板书，务必省略 highlight、voiceover 与配图。' : '空间不够时省略可选标记、字幕或第二块板书。'}`,
         ]),
     `计算值优先通过可选 bindings 声明算式并在同板书用 {{key}} 代入（或调用 calc_verify），场景常量与序号保留字面写法即可，引擎会做全文算式与表格汇总审计兜底；非数学课直接省略 bindings，正文可写普通 Markdown 对比表。${policy.phase === 'first-low-effort' || policy.phase === 'unverified' || policy.phase === 'budget-close' ? '' : '当学生要求画图或概念适合图示时，直接填写 diagram.spec 零延迟生成铜版图。'}`,
     '错算引用只放 quoted_error，正确推导放在正文、公式或字幕；系统会把引用单独标在板书上。',

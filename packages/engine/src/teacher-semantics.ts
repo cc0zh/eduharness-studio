@@ -451,6 +451,25 @@ function tidy(value: unknown, schema: TSchema, key = ''): unknown {
     return items.map((item) => tidy(item, schema.items));
   }
   if (
+    KindGuard.IsUnion(schema) &&
+    value !== null &&
+    typeof value === 'object' &&
+    !Array.isArray(value)
+  ) {
+    const kind = (value as Record<string, unknown>).kind;
+    if (typeof kind === 'string') {
+      const matched = schema.anyOf.find(
+        (member) =>
+          KindGuard.IsObject(member) &&
+          Object.hasOwn(member.properties, 'kind') &&
+          KindGuard.IsLiteral(member.properties.kind) &&
+          member.properties.kind.const === kind,
+      );
+      if (matched) return tidy(value, matched, key);
+    }
+    return value;
+  }
+  if (
     !KindGuard.IsObject(schema) ||
     value === null ||
     typeof value !== 'object' ||

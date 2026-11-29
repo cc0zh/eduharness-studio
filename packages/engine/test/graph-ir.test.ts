@@ -7,8 +7,13 @@ import {
   sanitizeSvg,
   validateActions,
 } from '../src/index.js';
-import { createTeacherPlanner, type TeacherTurnOutput } from '../src/teacher.js';
+import {
+  compileTeacherTurn,
+  createTeacherPlanner,
+  type TeacherTurnOutput,
+} from '../src/teacher.js';
 import { modelGraphOptions } from '../src/teacher-graph.js';
+import { normalizeTeacherTurn } from '../src/teacher-semantics.js';
 import { openingContext as context, fauxResult, localFaux } from './teacher-scene-fixture.js';
 
 const paletteSet = new Set<string>(Object.values(COPPERPLATE_PALETTE));
@@ -281,4 +286,39 @@ test('structure diagram supports up to 8 nodes in 2-row flow layout without hori
       );
     }
   }
+});
+
+test('normalizeTeacherTurn strips blank optional fields inside diagram.spec union members', () => {
+  const raw = {
+    diagnosis: { status: 'opening', summary: '展示最短路反例', strategy: '先看三条边' },
+    panels: [
+      {
+        title: '三条带权边',
+        content: '从 S 到 B 花 2，从 S 到 C 花 5，从 C 到 B 花 -7。',
+        diagram: {
+          diagram_kind: 'structure',
+          description: '负权边示意',
+          spec: {
+            kind: 'structure',
+            layout: 'flow',
+            caption: '',
+            nodes: [
+              { id: 'S', label: 'S', sublabel: '' },
+              { id: 'B', label: 'B', sublabel: '   ' },
+              { id: 'C', label: 'C' },
+            ],
+            edges: [
+              { from: 'S', to: 'B', label: '2' },
+              { from: 'S', to: 'C', label: '' },
+              { from: 'C', to: 'B', label: '-7', highlight: true },
+            ],
+          },
+        },
+      },
+    ],
+    next_ask: { prompt: '如果先锁住 B=2，会漏掉什么？' },
+  };
+  const normalized = normalizeTeacherTurn(raw);
+  const compiled = compileTeacherTurn(context, normalized);
+  assert.equal(compiled.ok, true, compiled.ok ? undefined : compiled.reasons.join('\n'));
 });
