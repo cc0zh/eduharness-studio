@@ -13,6 +13,15 @@ import { openingContext as context, fauxResult, localFaux } from './teacher-scen
 
 const paletteSet = new Set<string>(Object.values(COPPERPLATE_PALETTE));
 
+function findTextPosition(svg: string, label: string): { x: number; y: number; index: number } {
+  const escaped = label.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const match = new RegExp(
+    `<text[^>]*\\bx="([^"]+)"[^>]*\\by="([^"]+)"[^>]*>${escaped}</text>`,
+  ).exec(svg);
+  assert.ok(match, `expected label "${label}" in SVG:\n${svg}`);
+  return { x: Number(match[1]), y: Number(match[2]), index: match.index };
+}
+
 test('declarative copperplate IR compiles structure, distribution, and geometry into guaranteed-safe SVG', () => {
   const specs: CopperplateDiagramSpec[] = [
     {
@@ -70,6 +79,84 @@ test('declarative copperplate IR compiles structure, distribution, and geometry 
         },
       ]).ok,
       true,
+    );
+  }
+});
+
+test('structure mode lifts edge labels above arrows, renders them after node boxes, and leaves clear box gaps', () => {
+  const svg = compileCopperplateDiagram({
+    kind: 'structure',
+    layout: 'flow',
+    nodes: [
+      { id: 'all', label: '全体包裹', sublabel: '10,000 件' },
+      { id: 'alarm', label: '触发报警', sublabel: '198 件', highlight: true },
+      { id: 'true_pos', label: '真阳性', sublabel: '99 件' },
+    ],
+    edges: [
+      { from: 'all', to: 'alarm', label: '筛选' },
+      { from: 'alarm', to: 'true_pos', label: '99/198', highlight: true },
+    ],
+    caption: '先缩小分母再算命中',
+  });
+  assert.ok(sanitizeSvg(svg, paletteSet));
+
+  const lineMatches = [
+    ...svg.matchAll(/<line x1="([^"]+)" y1="([^"]+)" x2="([^"]+)" y2="([^"]+)"/g),
+  ];
+  assert.equal(lineMatches.length, 2);
+  const arrowY = Number(lineMatches[0][2]);
+  const lastRectIndex = svg.lastIndexOf('<rect ');
+
+  for (const label of ['筛选', '99/198']) {
+    const pos = findTextPosition(svg, label);
+    assert.ok(
+      pos.y < arrowY - 6,
+      `edge label "${label}" (y=${pos.y}) should be lifted above arrow (y=${arrowY})`,
+    );
+    assert.ok(
+      pos.index > lastRectIndex,
+      `edge label "${label}" should be emitted after node rectangles to prevent occlusion`,
+    );
+  }
+
+  // Node boxes in 3-node flow must have >= 40px horizontal clearance between adjacent boxes.
+  const nodeRects = [
+    ...svg.matchAll(/<rect x="([^"]+)" y="([^"]+)" width="([^"]+)" height="44" rx="3"/g),
+  ].map((m) => ({ x: Number(m[1]), w: Number(m[3]) }));
+  assert.equal(nodeRects.length, 3);
+  const gap1 = nodeRects[1].x - (nodeRects[0].x + nodeRects[0].w);
+  const gap2 = nodeRects[2].x - (nodeRects[1].x + nodeRects[1].w);
+  assert.ok(gap1 >= 40 && gap2 >= 40, `expected >= 40px box gaps, got ${gap1} and ${gap2}`);
+});
+
+test('geometry mode avoids overlapping base label "底边 b" and altitude foot label "H (垂足)"', () => {
+  for (const hx of [50, 60]) {
+    const svg = compileCopperplateDiagram({
+      kind: 'geometry',
+      points: [
+        { id: 'A', x: 15, y: 80, label: 'A' },
+        { id: 'B', x: 85, y: 80, label: 'B' },
+        { id: 'C', x: hx, y: 18, label: 'C', highlight: true },
+        { id: 'H', x: hx, y: 80, label: 'H (垂足)' },
+      ],
+      polygons: [{ points: ['A', 'B', 'C'], fill: 'amber' }],
+      segments: [
+        { from: 'A', to: 'B', label: '底边 b' },
+        { from: 'C', to: 'H', label: '垂高 h', dashed: true, highlight: true },
+      ],
+      right_angle: { vertex: 'H', a: 'C', b: 'B' },
+      caption: '底边与对应垂高',
+    });
+    assert.ok(sanitizeSvg(svg, paletteSet));
+
+    const basePos = findTextPosition(svg, '底边 b');
+    const footPos = findTextPosition(svg, 'H (垂足)');
+    const dx = Math.abs(basePos.x - footPos.x);
+    const dy = Math.abs(basePos.y - footPos.y);
+    const separated = dx >= 46 || dy >= 14;
+    assert.ok(
+      separated,
+      `expected "底边 b" (${basePos.x},${basePos.y}) and "H (垂足)" (${footPos.x},${footPos.y}) not to overlap for hx=${hx}`,
     );
   }
 });

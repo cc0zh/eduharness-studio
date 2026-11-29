@@ -13,8 +13,7 @@ import type { Action } from './protocol.js';
 import type { LessonTraceSpan } from './session-protocol.js';
 import { sanitizeSvg } from './static-svg.js';
 import type { ModelGateway } from './structured-model.js';
-import type { CompiledTeacherTurn } from './teacher-compiler.js';
-import { revealsOpeningAnswer } from './teacher-guardrails.js';
+import { type CompiledTeacherTurn, revealsOpeningAnswer } from './teacher-compiler.js';
 
 const copperplatePaletteSet: ReadonlySet<string> = new Set(Object.values(COPPERPLATE_PALETTE));
 

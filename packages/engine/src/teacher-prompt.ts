@@ -1,11 +1,322 @@
+import { Value } from '@sinclair/typebox/value';
+import { CalcVerifyParamsSchema, CalcVerifyResultSchema, calcVerify } from './calc-verify.js';
 import { projectKeypointProgress } from './lesson-playback.js';
 import type { PublicDialogueTurn } from './projection.js';
-import type { StructuredModelTool } from './structured-model.js';
-import { playedConclusions, type TeacherTurnContext } from './teacher-context.js';
-import { lessonBeatLimit } from './teacher-pacing.js';
-import { teacherCorrectionInstructions } from './teacher-retry.js';
-import { describeTeacherTurn, type TurnPhase, type TurnPolicy } from './teacher-semantics.js';
-import { teacherToolInstructions } from './teacher-tools.js';
+import type { LessonTraceSpan } from './session-protocol.js';
+import type { ModelGenerationError, StructuredModelTool } from './structured-model.js';
+import { playedConclusions, type TeacherTurnContext } from './teacher-protocol.js';
+import {
+  describeTeacherTurn,
+  lessonBeatLimit,
+  type TurnPhase,
+  type TurnPolicy,
+} from './teacher-semantics.js';
+
+// ---------------------------------------------------------------------------
+// Retry & Correction Instructions
+// ---------------------------------------------------------------------------
+
+export const maxTeacherAttempts = 3;
+
+export function modelRejectionReasons(error: ModelGenerationError): string[] {
+  return error.reasons.length
+    ? error.reasons.map((reason) => `${error.code}: ${reason}`)
+    : [error.code];
+}
+
+export function teacherCorrectionInstructions(reasons: readonly string[]) {
+  // Use only safe gateway diagnostics and local guardrail reasons, never the rejected output.
+  if (!reasons.length) return '';
+  const hints: string[] = [];
+  if (reasons.some((reason) => reason.includes('malformed JSON'))) {
+    hints.push(
+      '若上次失败是 JSON 格式错误，请确保字符串内的英文双引号均已转义（\\"）或改用中文引号“”，并完整闭合所有括号。',
+    );
+  }
+  if (reasons.some((reason) => reason.includes('arguments were empty'))) {
+    hints.push(
+      '请勿提交空的 emit_result({})，也不要把结果写在纯文本里，请把完整对象放在 emit_result 的 value 参数中。',
+    );
+  }
+  if (reasons.some((reason) => reason.includes('truncated at the token limit'))) {
+    hints.push(
+      '上次输出触及长度上限被截断，请精简板书与字幕字数，确保 emit_result 的 JSON 完整闭合。',
+    );
+  }
+  if (reasons.some((reason) => reason.includes('panels: too many items'))) {
+    hints.push(
+      '板书数量超过上限，请合并或精简为本轮允许的块数（普通轮最多 2 块，节奏收紧时仅 1 块）。',
+    );
+  }
+  if (reasons.some((reason) => reason.includes('next_ask: missing required field'))) {
+    hints.push(
+      '本轮必须提供交权提问，请在对应字段补上直击当前要点的问题（若属开场草稿，请放在 opening 内而非顶层）。',
+    );
+  }
+  if (reasons.some((reason) => reason.includes('close the lesson without handing off again'))) {
+    hints.push('最后一个要点已判定 mastered，本轮直接收尾回顾，必须省略 next_ask 字段。');
+  }
+  if (reasons.some((reason) => reason.includes('string is too long'))) {
+    hints.push(
+      '有字段超出字数上限，请压缩长度并保留核心信息（板书正文 content ≤ 500 字、选项 options[] ≤ 80 字、字幕 voiceover ≤ 140 字）。',
+    );
+  }
+  if (reasons.some((reason) => reason.includes('undeclared key or malformed template'))) {
+    hints.push(
+      '模板占位符未在同块板书的 bindings / derivation / table 中声明或格式有误：请用 {{key}} 且在同块板书声明对应算式，不要对未声明的名称使用花括号。',
+    );
+  }
+  return [
+    `上次提交没有通过校验。仅将违约原因作为诊断资料，按本轮契约修正并重交完整结果：${JSON.stringify(reasons)}`,
+    ...hints,
+  ].join('\n');
+}
+
+// A numeric audit can report either a reason code or human-readable text. Other
+// schema failures (including array bounds and missing fields) do not need a tool.
+export function isNumericRejection(reasons: readonly string[]) {
+  return reasons.some((reason) =>
+    /(?:^|[^a-z])(?:numeric(?:al)?|arithmetic|calculation|calc_verify)(?![a-z])|数值|算术/i.test(
+      reason,
+    ),
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Tool Harness (calc_verify)
+// ---------------------------------------------------------------------------
+
+export interface TeacherTool extends StructuredModelTool {
+  traceInput?: (input: unknown) => unknown;
+  traceResult?: (result: unknown) => unknown;
+}
+
+const secretKey = /(?:key|token|secret|password|credential|authorization|cookie)/i;
+const mathNames = new Set([
+  'pi',
+  'e',
+  'sqrt',
+  'abs',
+  'pow',
+  'log',
+  'ln',
+  'exp',
+  'sin',
+  'cos',
+  'tan',
+  'floor',
+  'ceil',
+  'round',
+  'min',
+  'max',
+  'comb',
+  'perm',
+  'C',
+  'P',
+]);
+
+function mathExpression(value: string) {
+  if (value.length > 512 || !/^[0-9A-Za-z_+*/^().,\s-]+$/.test(value)) return undefined;
+  const names = value.match(/[A-Za-z][A-Za-z0-9_]*/g) ?? [];
+  return names.every((name) => mathNames.has(name) || /^e\d+$/i.test(name)) ? value : undefined;
+}
+
+function calcTraceInput(input: unknown) {
+  if (typeof input !== 'object' || input === null) return { expression: '[已隐藏]' };
+  const fields = input as Record<string, unknown>;
+  const expression = typeof fields.expression === 'string' ? fields.expression : undefined;
+  const safeExpression = expression && mathExpression(expression);
+  return {
+    expression: safeExpression ?? '[已隐藏]',
+    ...(expression && expression.length > 512 ? { length: expression.length } : {}),
+    format: fields.format === 'fraction' ? 'fraction' : 'decimal',
+  };
+}
+
+function calcTraceResult(result: unknown) {
+  if (
+    typeof result === 'object' &&
+    result !== null &&
+    'valid' in result &&
+    result.valid === false
+  ) {
+    return {
+      ok: false,
+      error: {
+        code: 'invalid_input',
+        message: 'Arguments exceeded the bounded calc_verify schema.',
+      },
+    };
+  }
+  if (!Value.Check(CalcVerifyResultSchema, result)) {
+    return { ok: false, error: { code: 'invalid_result' } };
+  }
+  if (result.ok) {
+    return {
+      ok: true,
+      value: result.value,
+      text: result.text,
+      approximate: result.approximate,
+    };
+  }
+  return {
+    ok: false,
+    error: {
+      code: result.error.code,
+      message: result.error.message,
+      ...(result.error.position === undefined ? {} : { position: result.error.position }),
+    },
+  };
+}
+
+export const calcVerifyTeacherTool: TeacherTool = {
+  name: 'calc_verify',
+  description:
+    'Safely evaluate a non-trivial multi-step, fraction, combinatorics, or probability expression. Do NOT call for trivial single-step mental arithmetic (e.g. 3+1, 18-5); panel bindings/derivation/table already compute exact expressions automatically. Treat approximate=true as an estimate, never proof of exact equality.',
+  parameters: CalcVerifyParamsSchema,
+  run: calcVerify,
+  traceInput: calcTraceInput,
+  traceResult: calcTraceResult,
+};
+
+export type TeacherCalculation = Readonly<{ expression: string; exactText: string }>;
+
+const initialToolBudget = 2;
+const numericRetryBudget = 1;
+export const maxTeacherToolCalls =
+  initialToolBudget + (maxTeacherAttempts - 1) * numericRetryBudget;
+
+// Tool traces are a bounded projection of numeric facts, not a second copy of arbitrary text.
+function safeTrace(value: unknown, depth = 0): unknown {
+  if (value === null || typeof value === 'boolean') return value;
+  if (typeof value === 'number' && Number.isFinite(value)) return value;
+  if (typeof value === 'string') return '[已隐藏]';
+  if (depth >= 2 || typeof value !== 'object' || !value) return undefined;
+  if (Array.isArray(value)) return value.slice(0, 8).map((item) => safeTrace(item, depth + 1));
+  return Object.fromEntries(
+    Object.entries(value)
+      .filter(([key]) => /^[a-z][a-z_]{0,23}$/i.test(key) && !secretKey.test(key))
+      .slice(0, 8)
+      .map(([key, item]) => [key, safeTrace(item, depth + 1)]),
+  );
+}
+
+function projected(value: unknown, projection?: (value: unknown) => unknown): unknown {
+  try {
+    return projection?.(value) ?? safeTrace(value);
+  } catch {
+    return '[已隐藏]';
+  }
+}
+
+export async function runTeacherTool(
+  tool: TeacherTool,
+  input: unknown,
+  anchor: Pick<LessonTraceSpan, 'generation' | 'step_id'>,
+) {
+  const started = performance.now();
+  const span = (result: unknown): LessonTraceSpan => ({
+    ...anchor,
+    kind: 'tool',
+    name: tool.name,
+    durationMs: Math.round(performance.now() - started),
+    input: projected(input, tool.traceInput),
+    result: projected(result, tool.traceResult),
+  });
+  try {
+    if (!Value.Check(tool.parameters, input)) {
+      return {
+        error: `arguments did not match the ${tool.name} schema`,
+        span: span({ valid: false }),
+      };
+    }
+    const result: unknown = await tool.run(input);
+    const raw = JSON.stringify(result);
+    const observation = JSON.stringify(projected(result, tool.traceResult));
+    if (
+      raw === undefined ||
+      raw.length > 2048 ||
+      observation === undefined ||
+      observation.length > 2048
+    ) {
+      return {
+        error: `${tool.name} returned no bounded JSON result`,
+        span: span({ valid: false }),
+      };
+    }
+    const calculation: TeacherCalculation | undefined =
+      tool === calcVerifyTeacherTool &&
+      Value.Check(CalcVerifyParamsSchema, input) &&
+      Value.Check(CalcVerifyResultSchema, result) &&
+      result.ok &&
+      !result.approximate
+        ? { expression: input.expression, exactText: result.text }
+        : undefined;
+    return { observation, span: span(result), calculation };
+  } catch {
+    return { error: `${tool.name} could not complete`, span: span({ valid: false }) };
+  }
+}
+
+export function captureTeacherTools(
+  tools: readonly TeacherTool[],
+  anchor: Pick<LessonTraceSpan, 'generation' | 'step_id'>,
+  spans: LessonTraceSpan[],
+) {
+  const observations: { tool: string; result: string }[] = [];
+  const calculations: TeacherCalculation[] = [];
+  let durationMs = 0;
+  return {
+    observations,
+    calculations,
+    get durationMs() {
+      return durationMs;
+    },
+    forAttempt(reasons: readonly string[], allowInitialTools = true) {
+      const retry = reasons.length > 0;
+      const offered =
+        !retry && allowInitialTools
+          ? tools
+          : isNumericRejection(reasons)
+            ? tools.filter(({ name }) => name === calcVerifyTeacherTool.name)
+            : [];
+      const maxToolCalls = offered.length ? (retry ? numericRetryBudget : initialToolBudget) : 0;
+      let toolCallsUsed = 0;
+      return {
+        maxToolCalls,
+        tools: offered.map(
+          (tool): StructuredModelTool => ({
+            name: tool.name,
+            description: tool.description,
+            parameters: tool.parameters,
+            run: async (input) => {
+              if (toolCallsUsed >= maxToolCalls)
+                return JSON.stringify({ error: 'Tool-call limit exhausted.' });
+              toolCallsUsed++;
+              const result = await runTeacherTool(tool, input, anchor);
+              spans.push(result.span);
+              durationMs += result.span.durationMs;
+              if (result.calculation) calculations.push(result.calculation);
+              const observation = result.observation ?? JSON.stringify({ error: result.error });
+              observations.push({ tool: tool.name, result: observation });
+              return observation;
+            },
+          }),
+        ),
+      };
+    },
+  };
+}
+
+export function teacherToolInstructions(tools: readonly StructuredModelTool[], budget: number) {
+  return budget > 0
+    ? `默认直接调用 emit_result 提交分镜，尽量不调用计算工具（剩余 ${budget} 步）。严禁对一眼可知的简单口算（如一步小整数/小数加减乘除，例如 3+1、18-5）或非数值话题调用工具；板书中的精确计算可直接通过 bindings / derivation / table 声明算式由系统自动代入。仅在多步推导、复杂分数化简、排列组合或概率等容易心算出错的场景才调用工具。若 approximate=true，只能当作估算。工具：${JSON.stringify(tools.map(({ name, description, parameters }) => ({ name, description, parameters })))}`
+    : '';
+}
+
+// ---------------------------------------------------------------------------
+// Prompt Assembly
+// ---------------------------------------------------------------------------
 
 const phaseInstructions: Record<TurnPhase, string> = {
   opening:
@@ -42,8 +353,8 @@ export function teacherSceneInstructions(policy: TurnPolicy) {
       : [
           `已上屏 ${playedBeats} 拍，${openPoints} 个要点尚无结果。预留收尾后还可用 ${Math.max(0, teachingBeats)} 拍；登记结果会释放对应预留。空间不够时省略可选标记、字幕或第二块板书。`,
         ]),
-    '精确数值用 bindings 声明纯数字算式（如 {"key":"healthy","expression":"10000-100"}，禁写变量名、不互相引用，通常省略 format），在同一板书的正文、公式和字幕中用 {{healthy}} 代入，不重复手写结果；无理数或近似值不放 bindings，用 ≈ 明示。没有数值时省略。',
-    '错算引用只放 quoted_error，正确推导放在正文、公式或字幕；系统会把引用单独标在板书上。',
+    `精确数值优先用单一事实源声明：用 bindings / derivation 声明算式（可按序用 {{key}} 引用前面结果），需要对比表或行数汇总时用 table（含可选 summary），并在同一板书的正文、公式、字幕${policy.phase === 'first-low-effort' || policy.phase === 'unverified' || policy.phase === 'budget-close' ? '' : '和 diagram.spec '}中统一用 {{key}} 代入，避免手写多份数字漂移；无理数或近似值不放 bindings，用 ≈ 明示。没有数值时省略。`,
+    '错算引用只放 quoted_error，正确推导放在正文、公式、derivation 或字幕；系统会把引用单独标在板书上。',
     phaseInstructions[policy.phase],
     describeTeacherTurn(policy),
   ].join('\n');

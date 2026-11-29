@@ -14,8 +14,7 @@ import type {
   SessionTrace,
 } from './session-protocol.js';
 import { canTransition, type TeachingState, type TeachingTransition } from './state.js';
-import type { TeacherProgress } from './teacher-context.js';
-import type { LessonBasis, TeacherTurnTrace } from './teacher-protocol.js';
+import type { LessonBasis, TeacherProgress, TeacherTurnTrace } from './teacher-protocol.js';
 
 export const SESSION_EVENT_VERSION = 1;
 

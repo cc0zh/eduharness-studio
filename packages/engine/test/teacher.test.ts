@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { Type } from '@sinclair/typebox';
 import { createTeacherPlanner } from '../src/teacher.js';
-import { calcVerifyTeacherTool } from '../src/teacher-tools.js';
+import { calcVerifyTeacherTool } from '../src/teacher-prompt.js';
 import {
   answeredContext,
   openingContext as context,

@@ -2,31 +2,36 @@ import type { PublicDialogueTurn } from './projection.js';
 import type { LessonTraceSpan } from './session-protocol.js';
 import { type ModelGateway, ModelGenerationError } from './structured-model.js';
 import { type CompiledTeacherTurn, compileTeacherTurn } from './teacher-compiler.js';
-import type { TeacherTurnContext } from './teacher-context.js';
 import { materializeTeacherGraph, modelGraphOptions, teacherGraphSpan } from './teacher-graph.js';
-import { normalizeTeacherTurn } from './teacher-normalize.js';
-import { teacherTurnPolicy } from './teacher-policy.js';
-import { teacherPrompt } from './teacher-prompt.js';
-import type { TeacherTurnTrace } from './teacher-protocol.js';
-import { maxTeacherAttempts, modelRejectionReasons } from './teacher-retry.js';
-import { calcVerifyTeacherTool, captureTeacherTools, type TeacherTool } from './teacher-tools.js';
+import {
+  calcVerifyTeacherTool,
+  captureTeacherTools,
+  maxTeacherAttempts,
+  modelRejectionReasons,
+  type TeacherTool,
+  teacherPrompt,
+} from './teacher-prompt.js';
+import type { TeacherTurnContext, TeacherTurnTrace } from './teacher-protocol.js';
+import { normalizeTeacherTurn, teacherTurnPolicy } from './teacher-semantics.js';
 
 export { compileTeacherTurn } from './teacher-compiler.js';
+export { teacherGraphSpan } from './teacher-graph.js';
+export type { TeacherTool } from './teacher-prompt.js';
 export {
   effortSignal,
   type TeacherInput,
   type TeacherProgress,
   type TeacherTurnContext,
-} from './teacher-context.js';
-export { teacherGraphSpan } from './teacher-graph.js';
-export { teacherBeatBudgetReason } from './teacher-pacing.js';
-export { teacherTurnPolicy } from './teacher-policy.js';
+} from './teacher-protocol.js';
 export {
+  type TeacherDerivation,
+  type TeacherTable,
   type TeacherTurnOutput,
   TeacherTurnOutputSchema,
   type TurnPolicy,
+  teacherBeatBudgetReason,
+  teacherTurnPolicy,
 } from './teacher-semantics.js';
-export type { TeacherTool } from './teacher-tools.js';
 
 export function createTeacherPlanner(
   gateway: Pick<ModelGateway, 'generate'>,

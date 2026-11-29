@@ -8,8 +8,11 @@ import {
   fauxToolCall,
   ModelGenerationError,
 } from '../src/models.js';
-import { teacherCorrectionInstructions } from '../src/teacher-retry.js';
-import { calcVerifyTeacherTool, teacherToolInstructions } from '../src/teacher-tools.js';
+import {
+  calcVerifyTeacherTool,
+  teacherCorrectionInstructions,
+  teacherToolInstructions,
+} from '../src/teacher-prompt.js';
 
 const schema = Type.Object({ count: Type.Integer() }, { additionalProperties: false });
 const request = { prompt: 'Count the examples.', schema };

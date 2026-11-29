@@ -10,8 +10,8 @@ import {
   type TeacherTurnContext,
   teacherTurnPolicy,
 } from '../src/teacher.js';
-import { teacherBeatBudgetReason } from '../src/teacher-pacing.js';
 import { teacherSceneInstructions } from '../src/teacher-prompt.js';
+import { teacherBeatBudgetReason } from '../src/teacher-semantics.js';
 import {
   answeredContext,
   fauxResult,

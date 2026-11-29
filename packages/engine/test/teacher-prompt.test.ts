@@ -4,8 +4,8 @@ import { KindGuard, type TSchema } from '@sinclair/typebox';
 import { Value } from '@sinclair/typebox/value';
 import type { Action } from '../src/protocol.js';
 import { compileTeacherTurn, type TeacherTurnContext, teacherTurnPolicy } from '../src/teacher.js';
-import { playedConclusions } from '../src/teacher-context.js';
 import { teacherPrompt } from '../src/teacher-prompt.js';
+import { playedConclusions } from '../src/teacher-protocol.js';
 import {
   answeredContext,
   masteredScene,

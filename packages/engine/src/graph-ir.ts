@@ -4,6 +4,7 @@ import { COPPERPLATE_PALETTE } from './graph-generator.js';
 const strict = { additionalProperties: false };
 const labelText = (maxLength = 36) => Type.String({ minLength: 1, maxLength });
 const coord = Type.Number({ minimum: 0, maximum: 100 });
+const bindingKey = Type.String({ pattern: '^[a-z][a-z0-9_]{0,23}$' });
 
 const StructureNodeSchema = Type.Object(
   {
@@ -44,7 +45,8 @@ export const DistributionDiagramSpecSchema = Type.Object(
       Type.Object(
         {
           label: labelText(24),
-          value: Type.Number({ minimum: 0, maximum: 1_000_000_000 }),
+          value: Type.Optional(Type.Number({ minimum: 0, maximum: 1_000_000_000 })),
+          value_binding: Type.Optional(bindingKey),
           display: Type.Optional(labelText(20)),
           highlight: Type.Optional(Type.Boolean()),
         },
@@ -119,7 +121,7 @@ export const CopperplateDiagramSpecSchema = Type.Union(
   [StructureDiagramSpecSchema, DistributionDiagramSpecSchema, GeometryDiagramSpecSchema],
   {
     description:
-      '声明式铜版风图谱 IR（structure / distribution / geometry）。填写后引擎确定性编译为安全静态 SVG，零额外延迟且零格式失败。',
+      '声明式铜版风图谱 IR（structure / distribution / geometry）。填写后引擎确定性编译为安全静态 SVG，零额外延迟且零格式失败；标签与数值可引用同板书 {{key}} 或 value_binding。',
   },
 );
 
@@ -169,17 +171,26 @@ function wrapSvg(body: string, caption?: string): string {
     .join('');
 }
 
+/** Distance from box center to its perimeter along unit direction (ux, uy), plus padding. */
+function boxTrim(w: number, h: number, ux: number, uy: number, pad: number): number {
+  const tx = Math.abs(ux) > 1e-6 ? w / 2 / Math.abs(ux) : Number.POSITIVE_INFINITY;
+  const ty = Math.abs(uy) > 1e-6 ? h / 2 / Math.abs(uy) : Number.POSITIVE_INFINITY;
+  return Math.min(tx, ty) + pad;
+}
+
 function compileStructure(spec: Static<typeof StructureDiagramSpecSchema>): string {
   const n = spec.nodes.length;
   const positions = new Map<string, { cx: number; cy: number; w: number; h: number }>();
-  const boxW = n <= 3 ? 104 : 92;
+  // Keep boxes slightly leaner so adjacent arrows and elevated edge labels have clear breathing room.
+  const boxW = n <= 3 ? 94 : 86;
   const boxH = 44;
   const topH = spec.caption ? H - 30 : H - 14;
+  const midY = topH / 2 + 6;
+  const isCycle = spec.layout === 'cycle' || (spec.layout !== 'flow' && n >= 4);
 
-  if (spec.layout === 'cycle' || (spec.layout !== 'flow' && n >= 4)) {
-    const rx = Math.min(138, W / 2 - boxW / 2 - 20);
+  if (isCycle) {
+    const rx = Math.min(140, W / 2 - boxW / 2 - 18);
     const ry = Math.min(68, topH / 2 - boxH / 2 - 14);
-    const midY = topH / 2 + 4;
     spec.nodes.forEach((node, index) => {
       const angle = -Math.PI / 2 + (2 * Math.PI * index) / n;
       positions.set(node.id, {
@@ -190,9 +201,8 @@ function compileStructure(spec: Static<typeof StructureDiagramSpecSchema>): stri
       });
     });
   } else {
-    const padX = 24;
+    const padX = 18;
     const span = W - padX * 2 - boxW;
-    const midY = topH / 2 + 4;
     spec.nodes.forEach((node, index) => {
       const cx = n === 1 ? W / 2 : padX + boxW / 2 + (span * index) / (n - 1);
       positions.set(node.id, { cx, cy: midY, w: boxW, h: boxH });
@@ -200,6 +210,7 @@ function compileStructure(spec: Static<typeof StructureDiagramSpecSchema>): stri
   }
 
   const lines: string[] = [];
+  const edgeLabels: string[] = [];
   for (const edge of spec.edges) {
     const a = positions.get(edge.from);
     const b = positions.get(edge.to);
@@ -209,8 +220,8 @@ function compileStructure(spec: Static<typeof StructureDiagramSpecSchema>): stri
     const dist = Math.hypot(dx, dy) || 1;
     const ux = dx / dist;
     const uy = dy / dist;
-    const trimA = Math.min(a.w / 2, a.h / 2) + 8;
-    const trimB = Math.min(b.w / 2, b.h / 2) + 10;
+    const trimA = boxTrim(a.w, a.h, ux, uy, 3);
+    const trimB = boxTrim(b.w, b.h, ux, uy, 5);
     const x1 = a.cx + ux * trimA;
     const y1 = a.cy + uy * trimA;
     const x2 = b.cx - ux * trimB;
@@ -229,16 +240,29 @@ function compileStructure(spec: Static<typeof StructureDiagramSpecSchema>): stri
       `<polygon points="${fmt(x2)},${fmt(y2)} ${fmt(ax1)},${fmt(ay1)} ${fmt(ax2)},${fmt(ay2)}" fill="${stroke}"/>`,
     );
     if (edge.label) {
-      const mx = (x1 + x2) / 2 - uy * 10;
-      const my = (y1 + y2) / 2 + ux * 10;
-      lines.push(
+      const midX = (x1 + x2) / 2;
+      const midEdgeY = (y1 + y2) / 2;
+      let mx: number;
+      let my: number;
+      if (Math.abs(ux) >= Math.abs(uy)) {
+        // Lift label cleanly above horizontal/shallow arrows so it never collides with node boxes.
+        mx = midX;
+        my = midEdgeY - 11;
+      } else {
+        // For steep/vertical edges, push label outward from the diagram center.
+        const outSign = midX >= W / 2 ? 1 : -1;
+        mx = midX + outSign * 14;
+        my = midEdgeY;
+      }
+      edgeLabels.push(
         `<text x="${fmt(mx)}" y="${fmt(my)}" text-anchor="middle" font-family="sans-serif" font-size="10" fill="${edge.highlight ? P.terracotta : P.secondaryInk}">${esc(edge.label)}</text>`,
       );
     }
   }
 
   for (const node of spec.nodes) {
-    const pos = positions.get(node.id)!;
+    const pos = positions.get(node.id);
+    if (!pos) continue;
     const x = pos.cx - pos.w / 2;
     const y = pos.cy - pos.h / 2;
     const fill = node.highlight ? P.paleAmber : P.paper;
@@ -261,11 +285,13 @@ function compileStructure(spec: Static<typeof StructureDiagramSpecSchema>): stri
       );
     }
   }
+  lines.push(...edgeLabels);
   return wrapSvg(lines.join(''), spec.caption);
 }
 
 function compileDistribution(spec: Static<typeof DistributionDiagramSpecSchema>): string {
-  const maxVal = Math.max(...spec.items.map(({ value }) => value), 1);
+  const numericValues = spec.items.map(({ value }) => value ?? 0);
+  const maxVal = Math.max(...numericValues, 1);
   const labelW = 108;
   const barAreaW = W - labelW - 74;
   const topY = 24;
@@ -278,8 +304,9 @@ function compileDistribution(spec: Static<typeof DistributionDiagramSpecSchema>)
   ];
 
   spec.items.forEach((item, index) => {
+    const val = item.value ?? 0;
     const y = topY + index * rowStep + (rowStep - barH) / 2;
-    const barW = Math.max(4, (item.value / maxVal) * barAreaW);
+    const barW = Math.max(4, (val / maxVal) * barAreaW);
     const fill = item.highlight ? P.paleAmber : P.paper;
     const stroke = item.highlight ? P.terracotta : P.primaryInk;
     lines.push(
@@ -291,7 +318,7 @@ function compileDistribution(spec: Static<typeof DistributionDiagramSpecSchema>)
     lines.push(
       `<path d="${hatchPath(labelW + 1, y + 1, Math.max(1, barW - 2), Math.max(1, barH - 2), item.highlight ? 6 : 9)}" stroke="${item.highlight ? P.terracotta : P.mutedInk}" stroke-width="0.6" stroke-opacity="0.55" fill="none"/>`,
     );
-    const valueLabel = item.display ?? `${fmt(item.value)}${spec.unit ?? ''}`;
+    const valueLabel = item.display ?? `${fmt(val)}${spec.unit ?? ''}`;
     lines.push(
       `<text x="${fmt(labelW + barW + 6)}" y="${fmt(y + barH / 2 + 4)}" text-anchor="start" font-family="sans-serif" font-size="10.5" fill="${item.highlight ? P.terracotta : P.secondaryInk}">${esc(valueLabel)}</text>`,
     );
@@ -300,18 +327,49 @@ function compileDistribution(spec: Static<typeof DistributionDiagramSpecSchema>)
   return wrapSvg(lines.join(''), spec.caption);
 }
 
+interface LabelBox {
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+}
+
+function estimateTextWidth(text: string, fontSize: number): number {
+  let units = 0;
+  for (const ch of text) {
+    units += /[\u3000-\u9fff\uff00-\uffef]/.test(ch) ? 1.0 : 0.62;
+  }
+  return Math.max(fontSize, units * fontSize);
+}
+
+function makeLabelBox(cx: number, baselineY: number, text: string, fontSize: number): LabelBox {
+  const halfW = estimateTextWidth(text, fontSize) / 2 + 3;
+  return {
+    x1: cx - halfW,
+    y1: baselineY - fontSize - 1,
+    x2: cx + halfW,
+    y2: baselineY + 3,
+  };
+}
+
+function boxesOverlap(a: LabelBox, b: LabelBox): boolean {
+  return a.x1 < b.x2 && a.x2 > b.x1 && a.y1 < b.y2 && a.y2 > b.y1;
+}
+
 function compileGeometry(spec: Static<typeof GeometryDiagramSpecSchema>): string {
   const padX = 48;
   const padTop = 24;
-  const padBottom = spec.caption ? 38 : 24;
+  const padBottom = spec.caption ? 40 : 24;
   const plotW = W - padX * 2;
   const plotH = H - padTop - padBottom;
+  const maxLabelY = spec.caption ? H - 25 : H - 10;
   const mapPoint = (p: { x: number; y: number }) => ({
     x: padX + (p.x / 100) * plotW,
     y: padTop + (p.y / 100) * plotH,
   });
   const pts = new Map(spec.points.map((p) => [p.id, { ...p, ...mapPoint(p) }]));
   const lines: string[] = [];
+  const placedLabels: LabelBox[] = [];
 
   for (const poly of spec.polygons ?? []) {
     const resolved = poly.points.map((id) => pts.get(id)).filter((p) => p !== undefined);
@@ -332,16 +390,6 @@ function compileGeometry(spec: Static<typeof GeometryDiagramSpecSchema>): string
     lines.push(
       `<line x1="${fmt(a.x)}" y1="${fmt(a.y)}" x2="${fmt(b.x)}" y2="${fmt(b.y)}" stroke="${stroke}" stroke-width="${seg.highlight ? 2 : 1.3}"${dash}/>`,
     );
-    if (seg.label) {
-      const dx = b.x - a.x;
-      const dy = b.y - a.y;
-      const len = Math.hypot(dx, dy) || 1;
-      const mx = (a.x + b.x) / 2 - (dy / len) * 11;
-      const my = (a.y + b.y) / 2 + (dx / len) * 11;
-      lines.push(
-        `<text x="${fmt(mx)}" y="${fmt(my)}" text-anchor="middle" font-family="sans-serif" font-size="10.5" fill="${seg.highlight ? P.terracotta : P.secondaryInk}">${esc(seg.label)}</text>`,
-      );
-    }
   }
 
   if (spec.right_angle) {
@@ -362,15 +410,59 @@ function compileGeometry(spec: Static<typeof GeometryDiagramSpecSchema>): string
     }
   }
 
+  // Place point dots and point labels first so segment labels can avoid colliding with them
+  // (e.g. base label "底边 b" vs foot-of-altitude point "H (垂足)").
   for (const p of pts.values()) {
     const color = p.highlight ? P.terracotta : P.primaryInk;
     lines.push(`<circle cx="${fmt(p.x)}" cy="${fmt(p.y)}" r="3" fill="${color}"/>`);
     if (p.label) {
-      const ly = p.y < padTop + plotH * 0.45 ? p.y - 8 : p.y + 15;
+      const preferredY = p.y < padTop + plotH * 0.45 ? p.y - 8 : Math.min(maxLabelY, p.y + 15);
+      const box = makeLabelBox(p.x, preferredY, p.label, 11);
+      placedLabels.push(box);
       lines.push(
-        `<text x="${fmt(p.x)}" y="${fmt(ly)}" text-anchor="middle" font-family="sans-serif" font-size="11" fill="${color}">${esc(p.label)}</text>`,
+        `<text x="${fmt(p.x)}" y="${fmt(preferredY)}" text-anchor="middle" font-family="sans-serif" font-size="11" fill="${color}">${esc(p.label)}</text>`,
       );
     }
+  }
+
+  for (const seg of spec.segments) {
+    if (!seg.label) continue;
+    const a = pts.get(seg.from);
+    const b = pts.get(seg.to);
+    if (!a || !b) continue;
+    const dx = b.x - a.x;
+    const dy = b.y - a.y;
+    const len = Math.hypot(dx, dy) || 1;
+    const nx = -dy / len;
+    const ny = dx / len;
+    const candidates: [number, number][] = [
+      [0.5, 11],
+      [0.28, 11],
+      [0.72, 11],
+      [0.5, -11],
+      [0.28, -11],
+      [0.72, -11],
+      [0.5, 24],
+    ];
+    let chosenX = (a.x + b.x) / 2 + nx * 11;
+    let chosenY = (a.y + b.y) / 2 + ny * 11;
+    let chosenBox = makeLabelBox(chosenX, chosenY, seg.label, 10.5);
+    for (const [t, offset] of candidates) {
+      const cx = a.x + dx * t + nx * offset;
+      const cy = a.y + dy * t + ny * offset;
+      const box = makeLabelBox(cx, cy, seg.label, 10.5);
+      const inBounds = box.x1 >= 10 && box.x2 <= W - 10 && box.y1 >= 10 && box.y2 <= maxLabelY + 2;
+      if (inBounds && !placedLabels.some((other) => boxesOverlap(box, other))) {
+        chosenX = cx;
+        chosenY = cy;
+        chosenBox = box;
+        break;
+      }
+    }
+    placedLabels.push(chosenBox);
+    lines.push(
+      `<text x="${fmt(chosenX)}" y="${fmt(chosenY)}" text-anchor="middle" font-family="sans-serif" font-size="10.5" fill="${seg.highlight ? P.terracotta : P.secondaryInk}">${esc(seg.label)}</text>`,
+    );
   }
 
   return wrapSvg(lines.join(''), spec.caption);

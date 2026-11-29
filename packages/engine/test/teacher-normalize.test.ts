@@ -3,8 +3,8 @@ import { test } from 'node:test';
 import { Value } from '@sinclair/typebox/value';
 import { createFauxModelGateway } from '../src/models.js';
 import { createTeacherPlanner, teacherTurnPolicy } from '../src/teacher.js';
-import { normalizeLessonOpening, normalizeTeacherTurn } from '../src/teacher-normalize.js';
 import { LessonBasisSchema } from '../src/teacher-protocol.js';
+import { normalizeLessonOpening, normalizeTeacherTurn } from '../src/teacher-semantics.js';
 import {
   fauxResult,
   localFaux,
