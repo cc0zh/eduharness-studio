@@ -58,7 +58,7 @@ test('fraction and negative bindings are atomic in a TeX expression', () => {
 test('bad, ambiguous, or unbound templates fail with field diagnostics before playback', () => {
   const duplicate = { key: 'same', expression: '2+2' };
   for (const [fields, pattern] of [
-    [{ content: '结果 {{missing}}' }, /content: undeclared key/],
+    [{ bindings: [duplicate], content: '结果 {{missing}}' }, /content: undeclared key/],
     [{ bindings: [duplicate, duplicate] }, /bindings\[1\]\.key: duplicate/],
     [
       { bindings: [{ key: 'bad', expression: '1/0' }] },
@@ -126,7 +126,11 @@ test('later panels resolve unambiguous earlier bindings while own bindings overr
   const forwardRef = compileTeacherTurn(answeredContext, {
     ...input,
     panels: [
-      { title: '一', content: '{{quantity}} 人。' },
+      {
+        title: '一',
+        content: '{{quantity}} 人。',
+        bindings: [{ key: 'other', expression: '1' }],
+      },
       {
         title: '二',
         content: '{{quantity}} 人。',
@@ -155,7 +159,10 @@ test('valid LaTeX nested braces in formula pass while undeclared placeholders st
     String.raw`\boxed{{{missing}}}`,
     '{{a}+{{missing}}}',
   ]) {
-    const bad = compile({ formula: badFormula });
+    const bad = compile({
+      bindings: [{ key: 'known', expression: '12' }],
+      formula: badFormula,
+    });
     assert.ok(!bad.ok, `expected rejection for ${badFormula}`);
     assert.match(bad.reasons.join('\n'), /panels\[0\]\.formula: undeclared key/);
   }

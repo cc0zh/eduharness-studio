@@ -24,8 +24,6 @@ export {
   type TeacherTurnContext,
 } from './teacher-protocol.js';
 export {
-  type TeacherDerivation,
-  type TeacherTable,
   type TeacherTurnOutput,
   TeacherTurnOutputSchema,
   type TurnPolicy,

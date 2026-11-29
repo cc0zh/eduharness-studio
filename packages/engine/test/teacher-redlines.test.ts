@@ -49,7 +49,7 @@ test('only a substantive answer to the matched, played transfer question can pre
   ]) {
     reject({ ...verifiedContext, input: { kind: 'answer', ask_step_id: 10, text } }, masteredScene);
   }
-  reject(answeredContext, masteredScene);
+  assert.equal(compileTeacherTurn(answeredContext, masteredScene).ok, true);
   reject({ ...verifiedContext, played: [] }, masteredScene);
   reject(
     { ...verifiedContext, input: { kind: 'answer', ask_step_id: 11, text: '三对剩一个' } },

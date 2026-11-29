@@ -90,7 +90,7 @@ function modelLesson(graph = false) {
         {
           title: graph ? '样本与阈值' : '已观测的样本',
           content: '先只看已观测的样本，再判断读数代表什么。',
-          ...(graph
+          ...(graph && graph !== 'marked'
             ? {
                 diagram: {
                   diagram_kind: 'distribution',

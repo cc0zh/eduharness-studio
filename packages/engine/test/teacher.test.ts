@@ -302,10 +302,9 @@ test('the teacher rewrites prose that drifts from an exact tool result in a labe
   );
 });
 
-test('faux student proceeds from a played ordinary question to a new transfer and then to mastery', async () => {
+test('faux student can proceed via optional transfer check to mastery without phase deadlock', async () => {
   const { gateway, setResponses } = localFaux();
   setResponses([
-    fauxResult(masteredScene),
     fauxResult({
       ...scene('clarifying'),
       next_ask: { prompt: '九块可以分几对？', transfer: true },
@@ -315,11 +314,6 @@ test('faux student proceeds from a played ordinary question to a new transfer an
   const plan = createTeacherPlanner(gateway, []);
   const scaffold = await plan(answeredContext, []);
   assert.ok(scaffold.ok);
-  assert.equal(scaffold.trace.guardrails.length, 1);
-  assert.equal(
-    scaffold.actions.some(({ type }) => type === 'keypoint_complete'),
-    false,
-  );
   const verify = scaffold.actions.at(-1);
   assert.ok(verify?.type === 'ask' && verify.checkpoint === 'verify');
   const mastered = await plan(

@@ -101,81 +101,19 @@ const GraphDraftSchema = Type.Object(
   {
     ...strict,
     description:
-      '至多一张板书可附配图需求。仅为不易用文字表达的几何位置、结构关系或概率分布配图。推荐直接填写声明式 spec（structure / distribution / geometry）由引擎确定性编译为铜版图；标签和数值可引用同板书 {{key}} 或 value_binding，只描述已有关系、数据与标签，不写 SVG；正文需独立讲清楚，不在图里提前揭晓答案。若需逐字高亮正文，优先展示文字，不请求配图。',
+      '至多一张板书可附配图需求。学生要求画图，或概念需要几何/结构/分布图辅助理解时填写。推荐直接提供声明式 spec（structure / distribution / geometry）由引擎 0 延迟编译为铜版图；提供 diagram 时优先出图，不再被 highlight 覆盖。',
   },
 );
 export type TeacherGraphDraft = Static<typeof GraphDraftSchema>;
 
-const DerivationStepSchema = Type.Object(
-  {
-    label: Type.Optional(text(32, '该推导步骤的短标签（如「健康人数」「绕路总长」）。')),
-    expression: Type.String({
-      ...CalcVerifyParamsSchema.properties.expression,
-      description: '可引用先前已声明 {{key}} 的纯数值算式，由引擎精确计算。',
-    }),
-    result_key: Type.Optional(bindingKey),
-    reveal: Type.Optional(
-      Type.Boolean({ description: '默认 true 显示结果；设为 false 时渲染为 = ? 留给学生判断。' }),
-    ),
-    format: bindingFormat,
-    note: Type.Optional(text(64)),
-  },
-  strict,
-);
-
-const DerivationSchema = Type.Object(
-  {
-    label: Type.Optional(text(32)),
-    steps: Type.Array(DerivationStepSchema, { minItems: 1, maxItems: 4 }),
-  },
-  {
-    ...strict,
-    description:
-      '声明式精确推导链。引擎按序计算每步 expression，若指定 result_key 则注册为 {{result_key}} 供正文、表格与配图同源引用；未手写 formula 时自动派生规范 LaTeX 公式。',
-  },
-);
-export type TeacherDerivation = Static<typeof DerivationSchema>;
-
-const TableSummarySchema = Type.Object(
-  {
-    label: text(24, '汇总行第一列标签（如「合计」「结果行数」）。'),
-    column: Type.Integer({
-      minimum: 0,
-      maximum: 4,
-      description: '要汇总或计数的 0-based 列索引。',
-    }),
-    op: Type.Optional(
-      Type.Union([Type.Literal('sum'), Type.Literal('count')], {
-        description: '默认 sum（精确累加该列数值）；count 统计表格总行数（避免行数误报）。',
-      }),
-    ),
-    result_key: Type.Optional(bindingKey),
-  },
-  strict,
-);
-
-const TableSchema = Type.Object(
-  {
-    columns: Type.Array(text(32), { minItems: 2, maxItems: 5 }),
-    rows: Type.Array(Type.Array(text(64), { minItems: 2, maxItems: 5 }), {
-      minItems: 1,
-      maxItems: 8,
-    }),
-    summary: Type.Optional(TableSummarySchema),
-  },
-  {
-    ...strict,
-    description:
-      '声明式数据表。单元格可引用 {{key}}，由引擎确定性渲染为 Markdown 表格；可选 summary 自动计算列总和或行数并导出 {{result_key}}，避免手算合计或行数漂移。',
-  },
-);
-export type TeacherTable = Static<typeof TableSchema>;
-
 const boardFields = {
   title: text(48, '短标题。'),
-  content: text(500, '独立可读的正文，可用 {{key}} 引用同板书绑定或推导结果。'),
-  formula: Type.Optional(text(140, '不带 $ 定界符的 LaTeX；提供 derivation 时可省略自动派生。')),
-  highlight: Type.Optional(text(56, '逐字摘自这一分镜板书正文的短语。')),
+  content: text(
+    500,
+    '独立可读的正文，可直接写紧凑的 Markdown 对比表；声明了 bindings 时可用 {{key}} 引用。',
+  ),
+  formula: Type.Optional(text(140, '不带 $ 定界符的 LaTeX。')),
+  highlight: Type.Optional(text(56, '逐字摘自这一分镜板书正文的短语（若本块已有配图则可省略）。')),
   voiceover: Type.Optional(text(140, '随这一分镜讲的一句口语字幕，补充板书而非念稿。')),
 };
 
@@ -190,7 +128,7 @@ const PanelSchema = Type.Object(
             expression: Type.String({
               ...CalcVerifyParamsSchema.properties.expression,
               description:
-                '纯数值算式（可用 + - * / ^ ()、常用数学函数，或引用同板书先前声明的 {{key}}）；仅放有精确值的算式，无理数或四舍五入值直接用 ≈ 写。',
+                '纯数值算式（可用 + - * / ^ ()、常用数学函数，或引用先前声明的 {{key}}）；仅在需要精确数值计算时填写。',
             }),
             format: bindingFormat,
           },
@@ -200,12 +138,10 @@ const PanelSchema = Type.Object(
           minItems: 1,
           maxItems: 6,
           description:
-            '有精确数值推导时，声明计算结果或复用数；同一板书的正文、公式、表格、字幕与配图统一用 {{key}} 引用。',
+            '仅在有精确数值推导时填写；非数学课请省略。同一板书的正文、公式、字幕与配图可用 {{key}} 引用。',
         },
       ),
     ),
-    derivation: Type.Optional(DerivationSchema),
-    table: Type.Optional(TableSchema),
     quoted_error: Type.Optional(
       text(
         280,
@@ -265,11 +201,19 @@ const transfer = Type.Optional(
   }),
 );
 
+const markUnverified = Type.Optional(
+  Type.Literal(true, {
+    description:
+      '仅当学生在同一要点上连续多轮卡壳、继续停滞收益很低时设为 true，将当前要点记为未验证并推进到下一个要点。',
+  }),
+);
+
 export const TeacherTurnOutputSchema = Type.Object(
   {
     diagnosis: TeacherDiagnosisSchema,
     insert_keypoint: Type.Optional(insertKeypoint),
     resolution: Type.Optional(resolution),
+    mark_unverified: markUnverified,
     panels: Type.Array(PanelSchema, panelList),
     next_ask: Type.Optional(
       Type.Object({ ...askFields, options: Type.Optional(choices(false)), transfer }, strict),
@@ -304,6 +248,7 @@ interface TurnFields {
   diagnoses: readonly TeacherTurnOutput['diagnosis']['status'][];
   insertKeypoint: boolean;
   resolution: boolean;
+  allowUnverified?: boolean;
   transferAsk: boolean;
   diagram: boolean;
   nextAsk: 'required' | 'conditional' | 'omit';
@@ -321,7 +266,7 @@ export function defineTurnPolicy(policy: TurnFields, pacing: TeacherPacing): Tur
       ...strict,
       description:
         policy.nextAsk === 'conditional'
-          ? '自然交权的问题；仅在最后一个要点确实过关时省略。'
+          ? '自然交权的问题；仅在最后一个要点过关或标记未验证收尾时省略。'
           : '用一个问题自然交权。',
     },
   );
@@ -336,16 +281,12 @@ export function defineTurnPolicy(policy: TurnFields, pacing: TeacherPacing): Tur
         },
         strict,
       ),
-      ...(policy.insertKeypoint && !pacing.tight
-        ? { insert_keypoint: Type.Optional(insertKeypoint) }
-        : {}),
+      ...(policy.insertKeypoint ? { insert_keypoint: Type.Optional(insertKeypoint) } : {}),
       ...(policy.resolution ? { resolution: Type.Optional(resolution) } : {}),
+      ...(policy.allowUnverified ? { mark_unverified: markUnverified } : {}),
       panels: Type.Array(
         policy.diagram ? PanelSchema : Type.Omit(PanelSchema, ['diagram'], strict),
-        {
-          ...panelList,
-          maxItems: pacing.tight ? 1 : panelList.maxItems,
-        },
+        panelList,
       ),
       ...(policy.nextAsk === 'omit'
         ? {}
@@ -422,7 +363,8 @@ export function teacherTurnPolicy(context: TeacherTurnContext): TurnPolicy {
     );
   }
 
-  const canAssess = active && substantive && ask?.checkpoint === 'verify';
+  const canAssess = active && substantive && !!ask;
+  const allowUnverified = active && !!ask && substantive;
   return defineTurnPolicy(
     {
       phase:
@@ -438,9 +380,10 @@ export function teacherTurnPolicy(context: TeacherTurnContext): TurnPolicy {
         context.progress.insertedCount < 2 &&
         keypoints.length < liveLessonKeypointCount.maxItems,
       resolution: canAssess,
+      allowUnverified,
       transferAsk: active && !!ask && substantive && ask.checkpoint !== 'verify',
       diagram: true,
-      nextAsk: canAssess && last ? 'conditional' : 'required',
+      nextAsk: (canAssess || allowUnverified) && last ? 'conditional' : 'required',
     },
     pacing,
   );

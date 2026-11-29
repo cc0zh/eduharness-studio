@@ -44,9 +44,7 @@ export function teacherCorrectionInstructions(reasons: readonly string[]) {
     );
   }
   if (reasons.some((reason) => reason.includes('panels: too many items'))) {
-    hints.push(
-      '板书数量超过上限，请合并或精简为本轮允许的块数（普通轮最多 2 块，节奏收紧时仅 1 块）。',
-    );
+    hints.push('板书数量超过上限，请合并或精简为本轮允许的块数（最多 2 块）。');
   }
   if (reasons.some((reason) => reason.includes('next_ask: missing required field'))) {
     hints.push(
@@ -172,7 +170,7 @@ function calcTraceResult(result: unknown) {
 export const calcVerifyTeacherTool: TeacherTool = {
   name: 'calc_verify',
   description:
-    'Safely evaluate a non-trivial multi-step, fraction, combinatorics, or probability expression. Do NOT call for trivial single-step mental arithmetic (e.g. 3+1, 18-5); panel bindings/derivation/table already compute exact expressions automatically. Treat approximate=true as an estimate, never proof of exact equality.',
+    'Safely evaluate a non-trivial multi-step, fraction, combinatorics, or probability expression. Do NOT call for trivial single-step mental arithmetic (e.g. 3+1, 18-5); panel bindings already compute exact expressions. Treat approximate=true as an estimate, never proof of exact equality.',
   parameters: CalcVerifyParamsSchema,
   run: calcVerify,
   traceInput: calcTraceInput,
@@ -334,8 +332,8 @@ const phaseInstructions: Record<TurnPhase, string> = {
 };
 
 export function teacherSceneInstructions(policy: TurnPolicy) {
-  const { playedBeats, openPoints, teachingBeats, tight } = policy.pacing;
-  const panelCap = tight ? '本轮仅提交 1 块板书' : '本轮仅提交 1–2 块板书（绝不超过 2 块）';
+  const { playedBeats, openPoints, teachingBeats } = policy.pacing;
+  const panelCap = '本轮仅提交 1–2 块板书（绝不超过 2 块）';
   const hasNextAsk = Object.hasOwn(policy.schema.properties, 'next_ask');
   const nextAskRequired = (policy.schema.required as readonly string[] | undefined)?.includes(
     'next_ask',
@@ -343,18 +341,18 @@ export function teacherSceneInstructions(policy: TurnPolicy) {
   const nextAskRule = nextAskRequired
     ? '，且必须给出 next_ask 交权提问'
     : hasNextAsk
-      ? '；若最后一个要点判定为 mastered，必须省略 next_ask 直接收尾，否则必须给出 next_ask'
+      ? '；若最后一个要点已判定 mastered 或 mark_unverified，必须省略 next_ask 直接收尾，否则必须给出 next_ask'
       : '';
   return [
     `每轮提交一个教学分镜对象，${panelCap}${nextAskRule}，省略不用的可选内容。授课围绕具体情境，不背书或堆砌定义。`,
-    `以 30–45 个已上屏动作为目标；一课硬顶 ${lessonBeatLimit} 拍。翻页、板书、标记、字幕、提问和要点结果各占一拍；通常用一块板书接一个判断。`,
+    `以 30–45 个已上屏动作为目标；一课硬顶 ${lessonBeatLimit} 拍。翻页、板书、标记、字幕、提问和要点结果各占一拍；通常用一块板书接一个判断${Object.hasOwn(policy.schema.properties, 'resolution') ? '，学生已懂就及时过关，若在同一要点反复卡壳也可记未验证推进下一要点' : ''}。`,
     ...(policy.phase === 'opening'
       ? []
       : [
           `已上屏 ${playedBeats} 拍，${openPoints} 个要点尚无结果。预留收尾后还可用 ${Math.max(0, teachingBeats)} 拍；登记结果会释放对应预留。空间不够时省略可选标记、字幕或第二块板书。`,
         ]),
-    `精确数值优先用单一事实源声明：用 bindings / derivation 声明算式（可按序用 {{key}} 引用前面结果），需要对比表或行数汇总时用 table（含可选 summary），并在同一板书的正文、公式、字幕${policy.phase === 'first-low-effort' || policy.phase === 'unverified' || policy.phase === 'budget-close' ? '' : '和 diagram.spec '}中统一用 {{key}} 代入，避免手写多份数字漂移；无理数或近似值不放 bindings，用 ≈ 明示。没有数值时省略。`,
-    '错算引用只放 quoted_error，正确推导放在正文、公式、derivation 或字幕；系统会把引用单独标在板书上。',
+    `需要精确数值推导时，可用可选 bindings 声明算式并在同板书用 {{key}} 代入，或调用 calc_verify；非数学课直接省略 bindings，正文可写普通 Markdown 对比表。${policy.phase === 'first-low-effort' || policy.phase === 'unverified' || policy.phase === 'budget-close' ? '' : '当学生要求画图或概念适合图示时，直接填写 diagram.spec 零延迟生成铜版图。'}`,
+    '错算引用只放 quoted_error，正确推导放在正文、公式或字幕；系统会把引用单独标在板书上。',
     phaseInstructions[policy.phase],
     describeTeacherTurn(policy),
   ].join('\n');

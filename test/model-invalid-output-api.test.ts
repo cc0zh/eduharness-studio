@@ -175,7 +175,7 @@ test('teacher 502 and X-Ray expose the same sanitized model-invalid reason', asy
     diagnosis: { status: 'answer_seeking', summary: '继续核对。', strategy: '再换一组数值。' },
     panels: [{ title: '测量误差', content: '读数变化仍围绕稳定值。' }],
     next_ask: { prompt: '怎样判断误差范围？' },
-    resolution: { text: '没有回答迁移题。', conclusion: '不应提前记为掌握。' },
+    actions: [],
     OPENROUTER_API_KEY: outputSecret,
   };
   faux.setResponses([
@@ -192,7 +192,7 @@ test('teacher 502 and X-Ray expose the same sanitized model-invalid reason', asy
   const body = await failed.json();
   assert.equal(body.error, 'teacher_turn_failed');
   const forbidden =
-    'model_invalid_output: invalid structured output at $.resolution: unexpected field';
+    'model_invalid_output: invalid structured output at $.actions: unexpected field';
   assert.ok(body.reasons.includes(forbidden));
 
   const xrayResponse = await app.request(`${endpoint}/xray`);

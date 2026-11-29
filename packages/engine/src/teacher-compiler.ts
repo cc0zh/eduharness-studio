@@ -72,10 +72,9 @@ function revealsOpening(scene: ResolvedTeacherTurn): boolean {
   const { panels, next_ask: ask } = scene;
   return [
     ...panels.flatMap(
-      ({ title, content, renderedTable, formula, highlight, voiceover, quoted_error, diagram }) => [
+      ({ title, content, formula, highlight, voiceover, quoted_error, diagram }) => [
         title,
         content,
-        renderedTable,
         formula,
         highlight,
         voiceover,
@@ -102,7 +101,7 @@ function guardTeacherTurn(
   const { diagnosis, resolution, panels, insert_keypoint: inserted, next_ask: ask } = scene;
   const closing = policy.phase === 'closing';
   const mastered = diagnosis.status === 'mastered';
-  const unverified = policy.phase === 'unverified';
+  const unverified = policy.phase === 'unverified' || scene.mark_unverified === true;
   const finishing = closing || ((mastered || unverified) && !following);
   const reasons: string[] = [];
 
@@ -111,7 +110,10 @@ function guardTeacherTurn(
     reasons.push('answer must match the acknowledged, pending ask');
   }
   if (mastered !== Boolean(resolution)) {
-    reasons.push('a passed transfer check and its feedback must be submitted together');
+    reasons.push('a passed check and its resolution must be submitted together');
+  }
+  if (mastered && scene.mark_unverified) {
+    reasons.push('cannot mark a keypoint both mastered and unverified');
   }
   if (
     inserted &&
@@ -395,15 +397,17 @@ export function compileTeacherTurn(
       turnPage = false;
     }
     const card_id = allocate('panel');
+    const hasDiagram = Boolean(panel.diagram && !panel.quoted_error);
+    // An explicit diagram takes precedence over a text highlight so graph requests are never silently dropped.
     const mark =
-      panel.highlight && panel.content.includes(panel.highlight) ? panel.highlight : undefined;
-    // An image replaces the board body and cannot display a mark or the quoted example.
-    if (panel.diagram && !mark && !panel.quoted_error) {
+      !hasDiagram && panel.highlight && panel.content.includes(panel.highlight)
+        ? panel.highlight
+        : undefined;
+    if (hasDiagram && panel.diagram) {
       illustration = { index: actions.length, request: { ...panel.diagram, title: panel.title } };
     }
     const boardContent = [
       panel.content,
-      panel.renderedTable,
       panel.quoted_error ? `**学生错算 / 反例（仅作对照）**\n\n${panel.quoted_error}` : undefined,
     ]
       .filter(Boolean)
