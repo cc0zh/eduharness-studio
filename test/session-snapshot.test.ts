@@ -19,7 +19,7 @@ test('an active-session read keeps one SQLite snapshot across a concurrent worke
   let commitAnswer: (() => void) | undefined;
   database.db.prepare = (sql) => {
     const statement = prepare(sql);
-    if (sql.includes("kind IN ('subtitle', 'answer', 'interrupt')")) {
+    if (sql.includes('FROM session_events WHERE session_id = ?')) {
       const all = statement.all.bind(statement);
       Object.defineProperty(statement, 'all', {
         value(id: string) {

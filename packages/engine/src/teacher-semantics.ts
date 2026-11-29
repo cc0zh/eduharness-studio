@@ -1,5 +1,6 @@
 import { KindGuard, type Static, type TSchema, Type } from '@sinclair/typebox';
 import { CalcVerifyParamsSchema } from './calc-verify.js';
+import { CopperplateDiagramSpecSchema } from './graph-ir.js';
 import { DepthTagSchema } from './protocol.js';
 import type { TeacherPacing } from './teacher-pacing.js';
 import { TeacherDiagnosisSchema, teacherText as text } from './teacher-protocol.js';
@@ -13,11 +14,12 @@ const GraphDraftSchema = Type.Object(
       Type.Literal('distribution'),
     ]),
     description: text(240),
+    spec: Type.Optional(CopperplateDiagramSpecSchema),
   },
   {
     ...strict,
     description:
-      '至多一张板书可附配图需求。仅为不易用文字表达的几何位置、结构关系或概率分布配图。只描述已有关系、数据与标签，不写 SVG；正文需独立讲清楚，不在图里提前揭晓答案。若需逐字高亮正文，优先展示文字，不请求配图。',
+      '至多一张板书可附配图需求。仅为不易用文字表达的几何位置、结构关系或概率分布配图。推荐直接填写声明式 spec（structure / distribution / geometry）由引擎确定性编译为铜版图；只描述已有关系、数据与标签，不写 SVG；正文需独立讲清楚，不在图里提前揭晓答案。若需逐字高亮正文，优先展示文字，不请求配图。',
   },
 );
 export type TeacherGraphDraft = Static<typeof GraphDraftSchema>;
