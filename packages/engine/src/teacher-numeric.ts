@@ -21,6 +21,7 @@ interface BoundValue {
 export interface ResolvedTeacherPanel
   extends Omit<TeacherPanel, 'bindings' | 'derivation' | 'table'> {
   renderedTable?: string;
+  resolvedTableRows?: readonly (readonly string[])[];
 }
 
 export interface ResolvedTeacherTurn extends Omit<TeacherTurnOutput, 'panels'> {
@@ -262,6 +263,7 @@ export function bindTeacherNumbers(scene: TeacherTurnOutput) {
 
       // 3. Evaluate declarative table rows & optional summary (sum / count) -> deterministic Markdown.
       let renderedTable: string | undefined;
+      let resolvedTableRows: string[][] | undefined;
       if (table) {
         const tableAt = `${path}.table`;
         const colCount = table.columns.length;
@@ -278,6 +280,7 @@ export function bindTeacherNumbers(scene: TeacherTurnOutput) {
             inline('other', cell, `${tableAt}.rows[${rowIndex}][${colIndex}]`),
           );
         });
+        resolvedTableRows = resolvedRows;
         let summaryRow: string[] | undefined;
         if (table.summary) {
           const { label, column, op = 'sum', result_key } = table.summary;
@@ -345,7 +348,13 @@ export function bindTeacherNumbers(scene: TeacherTurnOutput) {
               items: spec.items.map((item, ii) => {
                 const itemAt = `${at}.items[${ii}]`;
                 let value = item.value;
+                let boundExpected: BoundValue | undefined;
                 let defaultDisplay: string | undefined;
+                if (item.value_binding !== undefined && item.value !== undefined) {
+                  reasons.add(
+                    `numeric binding at ${itemAt}: specify either value_binding or value, not both`,
+                  );
+                }
                 if (item.value_binding) {
                   const found = resolve(item.value_binding);
                   if (!found) {
@@ -358,18 +367,56 @@ export function bindTeacherNumbers(scene: TeacherTurnOutput) {
                     );
                   } else {
                     value = found.value;
+                    boundExpected = found;
                     defaultDisplay = `${found.text}${spec.unit ?? ''}`;
                   }
                 } else if (value === undefined) {
                   reasons.add(`numeric binding at ${itemAt}: requires value or value_binding`);
+                }
+                const resolvedDisplay =
+                  item.display !== undefined
+                    ? inline('other', item.display, `${itemAt}.display`)
+                    : undefined;
+                if (resolvedDisplay !== undefined && (boundExpected || value !== undefined)) {
+                  const expectedNum = boundExpected ? boundExpected.value : (value ?? 0);
+                  const expectedLabel = boundExpected ? boundExpected.text : String(expectedNum);
+                  const displayNumbers = [
+                    ...resolvedDisplay
+                      .normalize('NFKC')
+                      .replace(/(\d),(?=\d{3}(?!\d))/g, '$1')
+                      .matchAll(/[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?%?/gi),
+                  ];
+                  if (displayNumbers.length > 0) {
+                    const matchesExpected = (rawTok: string) => {
+                      const isPct = rawTok.endsWith('%');
+                      const expr = isPct ? `(${rawTok.slice(0, -1)}/100)` : rawTok;
+                      const parsed = calcVerify({ expression: expr, format: 'fraction' });
+                      if (!parsed.ok) return false;
+                      const tol = Math.max(Math.abs(expectedNum), 1) * 1e-6;
+                      if (Math.abs(parsed.value - expectedNum) <= tol) return true;
+                      // Allow e.g. value: 50 with display: "50%"
+                      if (isPct) {
+                        const rawVal = Number(rawTok.slice(0, -1));
+                        if (Number.isFinite(rawVal) && Math.abs(rawVal - expectedNum) <= tol) {
+                          return true;
+                        }
+                      }
+                      return false;
+                    };
+                    if (!displayNumbers.some((m) => matchesExpected(m[0]))) {
+                      reasons.add(
+                        `numeric consistency at ${itemAt}.display: "${short(resolvedDisplay)}" conflicts with ${boundExpected ? 'bound value' : 'value'} ${expectedLabel}`,
+                      );
+                    }
+                  }
                 }
                 const { value_binding: _vb, ...rest } = item;
                 return {
                   ...rest,
                   label: inline('other', item.label, `${itemAt}.label`),
                   value: value ?? 0,
-                  ...(item.display !== undefined
-                    ? { display: inline('other', item.display, `${itemAt}.display`) }
+                  ...(resolvedDisplay !== undefined
+                    ? { display: resolvedDisplay }
                     : defaultDisplay !== undefined
                       ? { display: defaultDisplay }
                       : {}),
@@ -427,6 +474,7 @@ export function bindTeacherNumbers(scene: TeacherTurnOutput) {
               },
             }),
         ...(renderedTable === undefined ? {} : { renderedTable }),
+        ...(resolvedTableRows === undefined ? {} : { resolvedTableRows }),
       };
 
       for (const [key, bound] of values) {
@@ -892,14 +940,77 @@ export function auditTeacherNumbers(
   for (const [index, panel] of scene.panels.entries()) {
     const path = `$.panels[${index}]`;
     const formula = `${path}.formula`;
-    review(
-      [
-        [`${path}.content`, panel.content],
-        [formula, panel.formula],
-        [`${path}.voiceover`, panel.voiceover],
-      ],
-      formula,
-    );
+    const panelFields: Field[] = [
+      [`${path}.title`, panel.title],
+      [`${path}.content`, panel.content],
+      [formula, panel.formula],
+      [`${path}.voiceover`, panel.voiceover],
+    ];
+    if (panel.resolvedTableRows) {
+      for (const [r, row] of panel.resolvedTableRows.entries()) {
+        for (const [c, cell] of row.entries()) {
+          panelFields.push([`${path}.table.rows[${r}][${c}]`, cell]);
+        }
+        if (row.length === 2 && claimName.test(row[0].trim())) {
+          const val = row[1].trim();
+          if (/^[+-]?(?:\d+(?:,\d{3})*(?:\.\d*)?|\.\d+)(?:%|\s*[人件个行条]*)?$/.test(val)) {
+            panelFields.push([`${path}.table.rows[${r}]`, `${row[0].trim()} = ${val}`]);
+          }
+        }
+      }
+    }
+    if (panel.diagram) {
+      panelFields.push([`${path}.diagram.description`, panel.diagram.description]);
+      const spec = panel.diagram.spec;
+      if (spec) {
+        const specPath = `${path}.diagram.spec`;
+        if (spec.caption) panelFields.push([`${specPath}.caption`, spec.caption]);
+        if (spec.kind === 'structure') {
+          for (const [ni, node] of spec.nodes.entries()) {
+            panelFields.push([`${specPath}.nodes[${ni}].label`, node.label]);
+            if (node.sublabel) {
+              panelFields.push([`${specPath}.nodes[${ni}].sublabel`, node.sublabel]);
+              if (claimName.test(node.label.trim())) {
+                panelFields.push([
+                  `${specPath}.nodes[${ni}]`,
+                  `${node.label.trim()} = ${node.sublabel.trim()}`,
+                ]);
+              }
+            }
+          }
+          for (const [ei, edgeItem] of spec.edges.entries()) {
+            if (edgeItem.label)
+              panelFields.push([`${specPath}.edges[${ei}].label`, edgeItem.label]);
+          }
+        } else if (spec.kind === 'distribution') {
+          for (const [ii, item] of spec.items.entries()) {
+            panelFields.push([`${specPath}.items[${ii}].label`, item.label]);
+            if (item.display) panelFields.push([`${specPath}.items[${ii}].display`, item.display]);
+            if (claimName.test(item.label.trim())) {
+              const shown = item.display ?? (item.value !== undefined ? String(item.value) : '');
+              if (shown) {
+                panelFields.push([`${specPath}.items[${ii}]`, `${item.label.trim()} = ${shown}`]);
+              }
+            }
+          }
+        } else if (spec.kind === 'geometry') {
+          for (const [pi, pt] of spec.points.entries()) {
+            if (pt.label) panelFields.push([`${specPath}.points[${pi}].label`, pt.label]);
+          }
+          for (const [si, seg] of spec.segments.entries()) {
+            if (seg.label) panelFields.push([`${specPath}.segments[${si}].label`, seg.label]);
+          }
+        }
+      }
+    }
+    review(panelFields, formula);
+  }
+  if (scene.next_ask) {
+    // Audit prompt and hint for explicit arithmetic mistakes; keep choice options exempt so distractors work.
+    review([
+      ['$.next_ask.prompt', scene.next_ask.prompt],
+      ['$.next_ask.hint', scene.next_ask.hint],
+    ]);
   }
   if (scene.resolution)
     review([

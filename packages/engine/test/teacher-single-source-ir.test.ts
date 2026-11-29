@@ -337,3 +337,188 @@ test('invalid declarative IR specs (undeclared value_binding, mismatched row wid
   assert.ok(!openingReveal.ok);
   assert.match(openingReveal.reasons.join('\n'), /reveals the answer/);
 });
+
+test('distribution chart rejects dual value+value_binding and rejects display text conflicting with bar value', () => {
+  const base = scene('clarifying');
+
+  // 1. Both value and value_binding specified at once.
+  const dual = compileTeacherTurn(answeredContext, {
+    ...base,
+    panels: [
+      {
+        title: '柱图互斥',
+        bindings: [{ key: 'healthy', expression: '10000 - 100' }],
+        content: '健康人数 {{healthy}}。',
+        diagram: {
+          diagram_kind: 'distribution',
+          description: '人群分布',
+          spec: {
+            kind: 'distribution',
+            items: [
+              { label: '患病', value: 100 },
+              { label: '健康', value: 9000, value_binding: 'healthy' },
+            ],
+          },
+        },
+      },
+    ],
+  });
+  assert.ok(!dual.ok);
+  assert.match(dual.reasons.join('\n'), /specify either value_binding or value, not both/);
+
+  // 2. value_binding = 9900 but hand-written display says "9000 人".
+  const boundConflict = compileTeacherTurn(answeredContext, {
+    ...base,
+    panels: [
+      {
+        title: '绑定值与显示标签冲突',
+        bindings: [{ key: 'healthy', expression: '10000 - 100' }],
+        content: '健康人数 {{healthy}}。',
+        diagram: {
+          diagram_kind: 'distribution',
+          description: '人群分布',
+          spec: {
+            kind: 'distribution',
+            items: [
+              { label: '患病', value: 100, display: '100 人' },
+              { label: '健康', value_binding: 'healthy', display: '9000 人' },
+            ],
+          },
+        },
+      },
+    ],
+  });
+  assert.ok(!boundConflict.ok);
+  assert.match(
+    boundConflict.reasons.join('\n'),
+    /items\[1\]\.display.*conflicts with bound value 9900/,
+  );
+
+  // 3. Explicit numeric value = 9900 but hand-written display says "9000 人".
+  const rawConflict = compileTeacherTurn(answeredContext, {
+    ...base,
+    panels: [
+      {
+        title: '裸值与显示标签冲突',
+        content: '人数对比。',
+        diagram: {
+          diagram_kind: 'distribution',
+          description: '人群分布',
+          spec: {
+            kind: 'distribution',
+            items: [
+              { label: '患病', value: 100, display: '100 人' },
+              { label: '健康', value: 9900, display: '9000 人' },
+            ],
+          },
+        },
+      },
+    ],
+  });
+  assert.ok(!rawConflict.ok);
+  assert.match(rawConflict.reasons.join('\n'), /items\[1\]\.display.*conflicts with value 9900/);
+});
+
+test('numeric audit extends to table cells, diagram labels/nodes, panel title, and next_ask prompt while allowing choice distractors', () => {
+  const base = scene('clarifying');
+
+  // 1. Wrong arithmetic inside a declarative table cell.
+  const badTableCell = compileTeacherTurn(answeredContext, {
+    ...base,
+    panels: [
+      {
+        title: '表内错算',
+        content: '核对下表。',
+        table: {
+          columns: ['项', '计算'],
+          rows: [
+            ['患病', '10000 * 1% = 100'],
+            ['健康', '10000 - 100 = 9000'],
+          ],
+        },
+      },
+    ],
+  });
+  assert.ok(!badTableCell.ok);
+  assert.match(badTableCell.reasons.join('\n'), /panels\[0\]\.table\.rows\[1\]\[1\].*9900.*9000/);
+
+  // 2. Unbound table row disagrees with bound formula on the same named claim.
+  const tableFormulaDrift = compileTeacherTurn(answeredContext, {
+    ...base,
+    panels: [
+      {
+        title: '表格与公式漂移',
+        bindings: [{ key: 'healthy', expression: '10000 - 100' }],
+        content: '看下面的对照。',
+        formula: String.raw`\text{健康人数} = 10000 - 100 = {{healthy}}`,
+        table: {
+          columns: ['项', '人数'],
+          rows: [
+            ['患病人数', '100'],
+            ['健康人数', '9000'],
+          ],
+        },
+      },
+    ],
+  });
+  assert.ok(!tableFormulaDrift.ok);
+  assert.match(tableFormulaDrift.reasons.join('\n'), /panels\[0\]\.table\.rows\[1\].*9000.*9900/);
+
+  // 3. Diagram structure node sublabel disagrees with bound formula on the same named claim.
+  const diagramFormulaDrift = compileTeacherTurn(answeredContext, {
+    ...base,
+    panels: [
+      {
+        title: '图谱与公式漂移',
+        bindings: [{ key: 'healthy', expression: '10000 - 100' }],
+        content: '看下面的结构图。',
+        formula: String.raw`\text{健康人数} = 10000 - 100 = {{healthy}}`,
+        diagram: {
+          diagram_kind: 'structure',
+          description: '人群拆分结构',
+          spec: {
+            kind: 'structure',
+            layout: 'flow',
+            nodes: [
+              { id: 'all', label: '总人数', sublabel: '10000 人' },
+              { id: 'healthy', label: '健康人数', sublabel: '9000 人' },
+            ],
+            edges: [{ from: 'all', to: 'healthy', label: '扣除患病' }],
+          },
+        },
+      },
+    ],
+  });
+  assert.ok(!diagramFormulaDrift.ok);
+  assert.match(
+    diagramFormulaDrift.reasons.join('\n'),
+    /panels\[0\]\.diagram\.spec\.nodes\[1\].*9000.*9900/,
+  );
+
+  // 4. Wrong arithmetic inside panel title or next_ask prompt is caught.
+  const badTitle = compileTeacherTurn(answeredContext, {
+    ...base,
+    panels: [{ title: '核对 8+4=13', content: '看一看。' }],
+  });
+  assert.ok(!badTitle.ok);
+  assert.match(badTitle.reasons.join('\n'), /panels\[0\]\.title.*12.*13/);
+
+  const badAskPrompt = compileTeacherTurn(answeredContext, {
+    ...base,
+    panels: [{ title: '核对', content: '看一看。' }],
+    next_ask: { prompt: '既然 8+4=13，下一步怎么算？' },
+  });
+  assert.ok(!badAskPrompt.ok);
+  assert.match(badAskPrompt.reasons.join('\n'), /next_ask\.prompt.*12.*13/);
+
+  // 5. Multiple-choice distractors with intentionally wrong arithmetic remain allowed.
+  const distractorOk = compileTeacherTurn(answeredContext, {
+    ...base,
+    panels: [{ title: '核对', content: '请选出正确算式。' }],
+    next_ask: {
+      prompt: '哪一个算式正确？',
+      options: ['8+4=12', '8+4=13'],
+    },
+  });
+  assert.ok(distractorOk.ok, distractorOk.ok ? undefined : distractorOk.reasons.join('\n'));
+});
