@@ -246,7 +246,8 @@ test('structure diagram supports up to 8 nodes in 2-row flow layout without hori
       { id: 'n4', label: 'f(3)' },
       { id: 'n5', label: 'f(2)' },
       { id: 'n6', label: 'f(1)' },
-      { id: 'n7', label: 'base', highlight: true },
+      { id: 'n7', label: 'base' },
+      { id: 'n8', label: 'return', highlight: true },
     ],
     edges: [
       { from: 'n1', to: 'n2' },
@@ -254,12 +255,30 @@ test('structure diagram supports up to 8 nodes in 2-row flow layout without hori
       { from: 'n3', to: 'n4' },
       { from: 'n4', to: 'n5' },
       { from: 'n5', to: 'n6' },
-      { from: 'n6', to: 'n7', highlight: true },
+      { from: 'n6', to: 'n7' },
+      { from: 'n7', to: 'n8', highlight: true },
     ],
     caption: '递归调用栈展开',
   });
   assert.ok(sanitizeSvg(svg, paletteSet));
-  const y1 = findTextPosition(svg, 'main()').y;
-  const y5 = findTextPosition(svg, 'f(2)').y;
-  assert.ok(y5 > y1 + 40, `expected 2-row flow layout (row1 y=${y1}, row2 y=${y5})`);
+  const rectWidths = [...svg.matchAll(/<rect[^>]*\bwidth="([0-9.]+)"[^>]*\brx="3"/g)].map((m) =>
+    Number(m[1]),
+  );
+  assert.equal(rectWidths.length, 8);
+  const boxW = rectWidths[0];
+  const row1 = ['main()', 'f(5)', 'f(4)', 'f(3)'].map((label) => findTextPosition(svg, label));
+  const row2 = ['f(2)', 'f(1)', 'base', 'return'].map((label) => findTextPosition(svg, label));
+  assert.ok(
+    row2[0].y > row1[0].y + 40,
+    `expected 2-row flow layout (row1 y=${row1[0].y}, row2 y=${row2[0].y})`,
+  );
+  for (const [rowIdx, row] of [row1, row2].entries()) {
+    for (let i = 0; i < row.length - 1; i++) {
+      const gap = row[i + 1].x - row[i].x;
+      assert.ok(
+        gap > boxW,
+        `expected row ${rowIdx + 1} adjacent cx gap (${gap}) > boxW (${boxW}) between index ${i} and ${i + 1}`,
+      );
+    }
+  }
 });

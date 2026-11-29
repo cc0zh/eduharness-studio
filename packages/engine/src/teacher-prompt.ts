@@ -61,7 +61,7 @@ export function teacherCorrectionInstructions(reasons: readonly string[]) {
   }
   if (reasons.some((reason) => reason.includes('undeclared key or malformed template'))) {
     hints.push(
-      '模板占位符未在同块板书的 bindings / derivation / table 中声明或格式有误：请用 {{key}} 且在同块板书声明对应算式，不要对未声明的名称使用花括号。',
+      '模板占位符未在同块板书的 bindings 中声明或格式有误：请用 {{key}} 且在同块板书 bindings 中声明对应算式，不要对未声明的名称使用花括号。',
     );
   }
   return [
@@ -308,7 +308,7 @@ export function captureTeacherTools(
 
 export function teacherToolInstructions(tools: readonly StructuredModelTool[], budget: number) {
   return budget > 0
-    ? `默认直接调用 emit_result 提交分镜，尽量不调用计算工具（剩余 ${budget} 步）。严禁对一眼可知的简单口算（如一步小整数/小数加减乘除，例如 3+1、18-5）或非数值话题调用工具；板书中的精确计算可直接通过 bindings / derivation / table 声明算式由系统自动代入。仅在多步推导、复杂分数化简、排列组合或概率等容易心算出错的场景才调用工具。若 approximate=true，只能当作估算。工具：${JSON.stringify(tools.map(({ name, description, parameters }) => ({ name, description, parameters })))}`
+    ? `默认直接调用 emit_result 提交分镜，尽量不调用计算工具（剩余 ${budget} 步）。严禁对一眼可知的简单口算（如一步小整数/小数加减乘除，例如 3+1、18-5）或非数值话题调用工具；板书中的计算值优先通过 bindings 声明算式由系统自动代入（场景常量与序号保留字面写法即可），并由全文算式审计兜底。仅在多步推导、复杂分数化简、排列组合或概率等容易心算出错的场景才调用工具。若 approximate=true，只能当作估算。工具：${JSON.stringify(tools.map(({ name, description, parameters }) => ({ name, description, parameters })))}`
     : '';
 }
 
@@ -341,17 +341,17 @@ export function teacherSceneInstructions(policy: TurnPolicy) {
   const nextAskRule = nextAskRequired
     ? '，且必须给出 next_ask 交权提问'
     : hasNextAsk
-      ? '；若最后一个要点已判定 mastered 或 mark_unverified，必须省略 next_ask 直接收尾，否则必须给出 next_ask'
+      ? '；若最后一个要点已判定 mastered，必须省略 next_ask 直接收尾，否则必须给出 next_ask'
       : '';
   return [
     `每轮提交一个教学分镜对象，${panelCap}${nextAskRule}，省略不用的可选内容。授课围绕具体情境，不背书或堆砌定义。`,
-    `以 30–45 个已上屏动作为目标；一课硬顶 ${lessonBeatLimit} 拍。翻页、板书、标记、字幕、提问和要点结果各占一拍；通常用一块板书接一个判断${Object.hasOwn(policy.schema.properties, 'resolution') ? '，学生已懂就及时过关，若在同一要点反复卡壳也可记未验证推进下一要点' : ''}。`,
+    `以 30–45 个已上屏动作为目标；一课硬顶 ${lessonBeatLimit} 拍。翻页、板书、标记、字幕、提问和要点结果各占一拍；通常用一块板书接一个判断${Object.hasOwn(policy.schema.properties, 'resolution') ? '，学生已懂就及时过关' : ''}。`,
     ...(policy.phase === 'opening'
       ? []
       : [
           `已上屏 ${playedBeats} 拍，${openPoints} 个要点尚无结果。预留收尾后还可用 ${Math.max(0, teachingBeats)} 拍；登记结果会释放对应预留。空间不够时省略可选标记、字幕或第二块板书。`,
         ]),
-    `需要精确数值推导时，可用可选 bindings 声明算式并在同板书用 {{key}} 代入，或调用 calc_verify；非数学课直接省略 bindings，正文可写普通 Markdown 对比表。${policy.phase === 'first-low-effort' || policy.phase === 'unverified' || policy.phase === 'budget-close' ? '' : '当学生要求画图或概念适合图示时，直接填写 diagram.spec 零延迟生成铜版图。'}`,
+    `计算值优先通过可选 bindings 声明算式并在同板书用 {{key}} 代入（或调用 calc_verify），场景常量与序号保留字面写法即可，引擎会做全文算式与表格汇总审计兜底；非数学课直接省略 bindings，正文可写普通 Markdown 对比表。${policy.phase === 'first-low-effort' || policy.phase === 'unverified' || policy.phase === 'budget-close' ? '' : '当学生要求画图或概念适合图示时，直接填写 diagram.spec 零延迟生成铜版图。'}`,
     '错算引用只放 quoted_error，正确推导放在正文、公式或字幕；系统会把引用单独标在板书上。',
     phaseInstructions[policy.phase],
     describeTeacherTurn(policy),

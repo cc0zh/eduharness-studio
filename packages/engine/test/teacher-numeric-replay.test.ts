@@ -76,3 +76,91 @@ for (const { capture, boardSteps, panels } of captures.cleanHistory) {
     );
   });
 }
+
+test('SQL LEFT JOIN one-to-many row count and COUNT(*) vs COUNT(right.col) errors are audited', () => {
+  // 1. One-to-many LEFT JOIN row amplification: 2 + 1 + 1 = 4, table total misstates 3 without '='.
+  const wrongTableTotal = compileTeacherTurn(answeredContext, {
+    ...scene('clarifying'),
+    panels: [
+      {
+        title: '一对多 LEFT JOIN 行数核对',
+        content: [
+          '| 客户 | 匹配订单数 | LEFT JOIN 输出行数 |',
+          '| --- | --- | --- |',
+          '| 小王 | 2 | 2 |',
+          '| 小李 | 1 | 1 |',
+          '| 小林 | 0 | 1 |',
+          '| 合计 | 3 | 3 |',
+        ].join('\n'),
+      },
+    ],
+  });
+  assert.equal(wrongTableTotal.ok, false);
+  assert.ok(
+    wrongTableTotal.reasons.some((r) => r.includes('4') && r.includes('3')),
+    wrongTableTotal.reasons.join('\n'),
+  );
+
+  // 2. COUNT(*) vs COUNT(o.order_id): prose arithmetic mistake (2 + 1 + 0 = 4) and cross-field table conflict.
+  const wrongCountRightCol = compileTeacherTurn(answeredContext, {
+    ...scene('clarifying'),
+    panels: [
+      {
+        title: 'COUNT(*) 与 COUNT(o.order_id)',
+        content:
+          '一对多连接后共 4 行，其中小林的 o.order_id 为 NULL，所以 COUNT(o.order_id) = 2 + 1 + 0 = 4。',
+      },
+    ],
+  });
+  assert.equal(wrongCountRightCol.ok, false);
+  assert.ok(
+    wrongCountRightCol.reasons.some((r) => r.includes('3') && r.includes('4')),
+    wrongCountRightCol.reasons.join('\n'),
+  );
+
+  const countTableVsVoiceoverConflict = compileTeacherTurn(answeredContext, {
+    ...scene('clarifying'),
+    panels: [
+      {
+        title: '空值计数对比',
+        content: [
+          '| 表达式 | 结果 |',
+          '| --- | --- |',
+          '| COUNT(*) | 4 |',
+          '| COUNT(o.order_id) | 3 |',
+        ].join('\n'),
+        voiceover: '这里 COUNT(o.order_id) = 4，因为把 NULL 行也算进去了。',
+      },
+    ],
+  });
+  assert.equal(countTableVsVoiceoverConflict.ok, false);
+  assert.ok(
+    countTableVsVoiceoverConflict.reasons.some((r) => r.includes('conflicts')),
+    countTableVsVoiceoverConflict.reasons.join('\n'),
+  );
+
+  // 3. Corrected LEFT JOIN table + COUNT(*) = 4 / COUNT(o.order_id) = 3 passes cleanly.
+  const fixed = compileTeacherTurn(answeredContext, {
+    ...scene('clarifying'),
+    panels: [
+      {
+        title: '一对多 LEFT JOIN 与空值计数',
+        bindings: [
+          { key: 'total_rows', expression: '2 + 1 + 1' },
+          { key: 'non_null_orders', expression: '2 + 1 + 0' },
+        ],
+        content: [
+          '| 客户 | 匹配订单数 | LEFT JOIN 输出行数 |',
+          '| --- | --- | --- |',
+          '| 小王 | 2 | 2 |',
+          '| 小李 | 1 | 1 |',
+          '| 小林 | 0 | 1 |',
+          '| 合计 | {{non_null_orders}} | {{total_rows}} |',
+        ].join('\n'),
+        voiceover:
+          'COUNT(*) = {{total_rows}}（含 NULL 补齐行），而 COUNT(o.order_id) = {{non_null_orders}}（跳过 NULL）。',
+      },
+    ],
+  });
+  assert.equal(fixed.ok, true, fixed.ok ? undefined : fixed.reasons.join('\n'));
+});

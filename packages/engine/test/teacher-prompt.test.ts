@@ -127,10 +127,7 @@ test('policy schema requires exactly two choices initially and prunes the last s
   );
   const finalPrompt = teacherPrompt(finalPoint, teacherTurnPolicy(finalPoint), [], [], [], [], 0);
   assert.match(finalPrompt, /^next_ask\?：/m);
-  assert.match(
-    finalPrompt,
-    /若最后一个要点已判定 mastered 或 mark_unverified，必须省略 next_ask 直接收尾/,
-  );
+  assert.match(finalPrompt, /若最后一个要点已判定 mastered，必须省略 next_ask 直接收尾/);
   assert.match(finalPrompt, /^diagnosis\.status：.*"mastered"/m);
 });
 

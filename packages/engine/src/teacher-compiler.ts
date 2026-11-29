@@ -101,7 +101,7 @@ function guardTeacherTurn(
   const { diagnosis, resolution, panels, insert_keypoint: inserted, next_ask: ask } = scene;
   const closing = policy.phase === 'closing';
   const mastered = diagnosis.status === 'mastered';
-  const unverified = policy.phase === 'unverified' || scene.mark_unverified === true;
+  const unverified = policy.phase === 'unverified';
   const finishing = closing || ((mastered || unverified) && !following);
   const reasons: string[] = [];
 
@@ -111,9 +111,6 @@ function guardTeacherTurn(
   }
   if (mastered !== Boolean(resolution)) {
     reasons.push('a passed check and its resolution must be submitted together');
-  }
-  if (mastered && scene.mark_unverified) {
-    reasons.push('cannot mark a keypoint both mastered and unverified');
   }
   if (
     inserted &&

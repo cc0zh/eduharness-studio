@@ -5,7 +5,14 @@ import {
   createTeacherPlanner,
   type TeacherTurnOutput,
 } from '../src/teacher.js';
-import { answeredContext, fauxResult, localFaux, openingContext } from './teacher-scene-fixture.js';
+import { normalizeTeacherTurn } from '../src/teacher-semantics.js';
+import {
+  answeredContext,
+  fauxResult,
+  localFaux,
+  openingContext,
+  scene,
+} from './teacher-scene-fixture.js';
 
 test('non-math panels without bindings allow literal double-brace template syntax like {{user_input}}', () => {
   const turn: TeacherTurnOutput = {
@@ -77,7 +84,7 @@ test('bindings synchronize prose, formula, voiceover, and diagram.spec value_bin
   assert.equal(graph.formula, '10000 - 100 = 9900');
 });
 
-test('a substantive answer can resolve a keypoint or mark it unverified without waiting for a verify tag', () => {
+test('normal answer phase rejects both unverified mastery and unguarded mark_unverified backdoor', () => {
   const masteredTurn: TeacherTurnOutput = {
     diagnosis: {
       status: 'mastered',
@@ -96,14 +103,14 @@ test('a substantive answer can resolve a keypoint or mark it unverified without 
     ],
     next_ask: { prompt: '这个循环里哪一步负责读取工具返回？' },
   };
-  const blocked = compileTeacherTurn(answeredContext, masteredTurn);
-  assert.equal(blocked.ok, false);
+  const blockedMastered = compileTeacherTurn(answeredContext, masteredTurn);
+  assert.equal(blockedMastered.ok, false);
 
-  const unverifiedTurn: TeacherTurnOutput = {
+  const smuggledUnverified = {
     diagnosis: {
       status: 'misconception',
-      summary: '同一要点连续卡壳',
-      strategy: '记未验证并推进下一要点',
+      summary: '试图无门槛跳过当前要点',
+      strategy: '直接记未验证并推进下一要点',
     },
     mark_unverified: true,
     panels: [
@@ -114,9 +121,43 @@ test('a substantive answer can resolve a keypoint or mark it unverified without 
     ],
     next_ask: { prompt: '循环里动作执行完后下一步做什么？' },
   };
-  const advanced = compileTeacherTurn(answeredContext, unverifiedTurn);
-  assert.equal(advanced.ok, true);
-  if (advanced.ok) {
-    assert.ok(advanced.actions.some((a) => a.type === 'keypoint_unverified'));
+  const normalized = normalizeTeacherTurn(smuggledUnverified);
+  assert.equal((normalized as Record<string, unknown>).mark_unverified, true);
+  const blockedUnverified = compileTeacherTurn(answeredContext, normalized);
+  assert.equal(blockedUnverified.ok, false);
+  assert.ok(
+    blockedUnverified.reasons.some((reason) => reason.includes('unexpected field')),
+    blockedUnverified.reasons.join('\n'),
+  );
+
+  // Engine-determined unverified exits (explicit skip / repeated low effort) remain intact.
+  const askStepId = answeredContext.input.kind === 'answer' ? answeredContext.input.ask_step_id : 0;
+  const skipped = compileTeacherTurn(
+    {
+      ...answeredContext,
+      input: { kind: 'answer', ask_step_id: askStepId, text: '跳过这题' },
+    },
+    scene('low_effort'),
+  );
+  assert.equal(skipped.ok, true, skipped.ok ? undefined : skipped.reasons.join('\n'));
+  if (skipped.ok) {
+    assert.ok(skipped.actions.some((a) => a.type === 'keypoint_unverified'));
+  }
+
+  const repeatedLowEffort = compileTeacherTurn(
+    {
+      ...answeredContext,
+      progress: { ...answeredContext.progress, lowEffortStreak: 1 },
+      input: { kind: 'answer', ask_step_id: askStepId, text: '随便，继续吧' },
+    },
+    scene('low_effort'),
+  );
+  assert.equal(
+    repeatedLowEffort.ok,
+    true,
+    repeatedLowEffort.ok ? undefined : repeatedLowEffort.reasons.join('\n'),
+  );
+  if (repeatedLowEffort.ok) {
+    assert.ok(repeatedLowEffort.actions.some((a) => a.type === 'keypoint_unverified'));
   }
 });

@@ -5,8 +5,8 @@ import type { TeacherCalculation } from './teacher-prompt.js';
 import type { TeacherPanel, TeacherTurnOutput } from './teacher-semantics.js';
 
 // ---------------------------------------------------------------------------
-// Single-Source-of-Truth Beat Content IR Resolution
-// (bindings -> derivation -> table -> content / formula / highlight / voiceover / diagram.spec)
+// Computed-Value Bindings Resolution + Full-Text Arithmetic Audit Fallback
+// (计算值优先通过 bindings 绑定展开，场景常量/序号保留字面写法，由全文算式与表格汇总审计兜底)
 // ---------------------------------------------------------------------------
 
 // Reserve double braces regardless of the characters inside, allowing a balanced TeX group
@@ -345,7 +345,7 @@ export function bindTeacherNumbers(scene: TeacherTurnOutput) {
 }
 
 // ---------------------------------------------------------------------------
-// Lean Post-Hoc Numeric Safety Net (for freehand prose/formula fallback)
+// Post-Hoc Arithmetic & Table-Summary Audit Fallback (全文算式与表格衍生值审计兜底)
 // ---------------------------------------------------------------------------
 
 const decimal = /(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?/;
@@ -486,7 +486,8 @@ function* clauses(source: string) {
   yield clause;
 }
 
-const claimName = /^(?:\p{Script=Han}{1,24}|[a-z][\w ]{0,23})$/iu;
+const sqlAggregateSuffix = /\b((?:count|sum|avg)\([^()]{1,24}\))$/i;
+const claimName = /^(?:\p{Script=Han}{1,24}|(?:count|sum|avg)\([^()]{1,24}\)|[a-z][\w ]{0,23})$/iu;
 const proseAssignment = /^([\p{Script=Han}]{1,24}?|result)\s*(?:等于|为|是|:)\s*(?=[+\-.(\d])/iu;
 const equality = /(?<![!<>=~])=(?![=>])/;
 const relationBoundary = /[<>]=?|[≤≥]|!=/;
@@ -538,8 +539,13 @@ function* equationChains(source: string, standalone: boolean) {
       for (const clause of relations) {
         const parts = clause.trim().replace(proseAssignment, '$1=').split(equality);
         if (parts.length === 1 && (!standalone || relations.length > 1)) continue;
-        const label =
-          parts.length > 1 && claimName.test(parts[0].trim()) ? parts.shift()?.trim() : undefined;
+        const firstPart = parts[0].trim();
+        const sqlLabel = parts.length > 1 ? sqlAggregateSuffix.exec(firstPart)?.[1] : undefined;
+        let label: string | undefined;
+        if (parts.length > 1 && (claimName.test(firstPart) || sqlLabel !== undefined)) {
+          parts.shift();
+          label = sqlLabel ?? firstPart;
+        }
         const terms = parts.map((part, i) => {
           const text = part.trim();
           const term =
@@ -622,12 +628,100 @@ function disagree(a: NumberResult, b: NumberResult, left: string, right: string)
   );
 }
 
-// Legacy prose route-weight fallback when a panel did not use declarative derivation/table IR.
+// Legacy prose route-weight fallback for unstructured route-weight claims.
 const signed = `[+-]?${decimal.source}`;
 const edgeList = new RegExp(
   `边权[^\\d+.,;:()=\\-]{0,10}[:=]?\\s*(${signed}(?:\\s*[,、和与及]\\s*${signed})*)(?![\\d./%eE])`,
   'g',
 );
+
+const mdTableSep = /^\s*\|?(?:\s*:?-{3,}:?\s*\|)+\s*:?-{3,}:?\s*\|?\s*$/;
+const totalRowLabel = /^(?:合计|总计|总和|小计|total|sum)(?:（[^）]*）|\([^)]*\))?$/i;
+const nonAdditiveHeader =
+  /率|比|均|平均|占比|概率|单价|密度|编号|序号|\bid\b|rate|ratio|avg|mean|percent|%/i;
+const plainTableNumber = /^([+-]?(?:\d+(?:\.\d+)?))(?:\s*(?:行|条|个|人|元|次))?$/;
+
+function splitMarkdownCells(line: string) {
+  const trimmed = line.trim().replace(/^\|/, '').replace(/\|$/, '');
+  return trimmed.split('|').map((cell) =>
+    cell
+      .trim()
+      .replace(/^\*\*|\*\*$/g, '')
+      .replace(/`/g, '')
+      .trim(),
+  );
+}
+
+/**
+ * Audit Markdown table derived totals (e.g. a 合计/Total row without `=`) and extract
+ * clean 2-column key-value claims so table cells stay consistent with prose/formula/voiceover.
+ */
+function auditMarkdownTables(
+  path: string,
+  text: string,
+  calc: (expression: string) => CalcVerifyResult,
+  reasons: Set<string>,
+): Field[] {
+  const synthetic: Field[] = [];
+  const lines = text.split(/\r?\n/);
+  for (let i = 0; i < lines.length - 1; i++) {
+    if (!lines[i].includes('|') || !mdTableSep.test(lines[i + 1])) continue;
+    const headers = splitMarkdownCells(lines[i]);
+    if (headers.length < 2) continue;
+    const rows: string[][] = [];
+    let j = i + 2;
+    while (j < lines.length && lines[j].includes('|') && !mdTableSep.test(lines[j])) {
+      const cells = splitMarkdownCells(lines[j]);
+      if (cells.length === headers.length) rows.push(cells);
+      j++;
+    }
+    i = j - 1;
+    if (!rows.length) continue;
+
+    // 1. Audit explicit total/sum rows against preceding numeric rows in additive columns.
+    for (let r = 2; r < rows.length; r++) {
+      if (!totalRowLabel.test(rows[r][0])) continue;
+      const bodyRows = rows.slice(0, r);
+      for (let c = 1; c < headers.length; c++) {
+        if (nonAdditiveHeader.test(headers[c])) continue;
+        const totalMatch = plainTableNumber.exec(rows[r][c]);
+        if (!totalMatch) continue;
+        const itemNums: string[] = [];
+        let allPlain = true;
+        for (const row of bodyRows) {
+          const m = plainTableNumber.exec(row[c]);
+          if (!m) {
+            allPlain = false;
+            break;
+          }
+          itemNums.push(m[1]);
+        }
+        if (!allPlain || itemNums.length < 2) continue;
+        const expected = calc(itemNums.map((n) => `(${n})`).join('+'));
+        const shown = calc(totalMatch[1]);
+        if (
+          expected.ok &&
+          shown.ok &&
+          disagree(expected, shown, itemNums.join('+'), totalMatch[1])
+        ) {
+          reasons.add(
+            `numeric arithmetic at ${path}: table total for ${short(headers[c])} is ${short(expected.text)}, not ${short(shown.text)}`,
+          );
+        }
+      }
+    }
+
+    // 2. Emit 2-column key-value summary rows as claims so contradictions with formula/voiceover are caught.
+    if (headers.length === 2) {
+      for (const [k, v] of rows) {
+        if (!claimName.test(k)) continue;
+        const numMatch = /^([+-]?(?:\d+(?:\.\d+)?)(?:\s*%)?)$/.exec(v);
+        if (numMatch) synthetic.push([path, `${k} = ${numMatch[1]}`]);
+      }
+    }
+  }
+  return synthetic;
+}
 
 function legacyRouteWeights(source: string) {
   const paths = [...source.matchAll(/\b[a-z]\w*(?:\s*→\s*[a-z]\w*){2,}/gi)];
@@ -662,7 +756,13 @@ export function auditTeacherNumbers(
     const reports: { path: string; route: string; weights: string[] }[] = [];
     const claims: Claim[] = [];
     const sums: string[] = [];
+    const expanded: Field[] = [...fields];
     for (const [path, text] of fields) {
+      if (text && path.endsWith('.content') && text.includes('|')) {
+        expanded.push(...auditMarkdownTables(path, text, calc, reasons));
+      }
+    }
+    for (const [path, text] of expanded) {
       if (!text) continue;
       const formula = path === formulaPath;
       const source = mathText(text, path.endsWith('.content'));

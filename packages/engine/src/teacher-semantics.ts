@@ -201,19 +201,11 @@ const transfer = Type.Optional(
   }),
 );
 
-const markUnverified = Type.Optional(
-  Type.Literal(true, {
-    description:
-      '仅当学生在同一要点上连续多轮卡壳、继续停滞收益很低时设为 true，将当前要点记为未验证并推进到下一个要点。',
-  }),
-);
-
 export const TeacherTurnOutputSchema = Type.Object(
   {
     diagnosis: TeacherDiagnosisSchema,
     insert_keypoint: Type.Optional(insertKeypoint),
     resolution: Type.Optional(resolution),
-    mark_unverified: markUnverified,
     panels: Type.Array(PanelSchema, panelList),
     next_ask: Type.Optional(
       Type.Object({ ...askFields, options: Type.Optional(choices(false)), transfer }, strict),
@@ -248,7 +240,6 @@ interface TurnFields {
   diagnoses: readonly TeacherTurnOutput['diagnosis']['status'][];
   insertKeypoint: boolean;
   resolution: boolean;
-  allowUnverified?: boolean;
   transferAsk: boolean;
   diagram: boolean;
   nextAsk: 'required' | 'conditional' | 'omit';
@@ -266,7 +257,7 @@ export function defineTurnPolicy(policy: TurnFields, pacing: TeacherPacing): Tur
       ...strict,
       description:
         policy.nextAsk === 'conditional'
-          ? '自然交权的问题；仅在最后一个要点过关或标记未验证收尾时省略。'
+          ? '自然交权的问题；仅在最后一个要点过关收尾时省略。'
           : '用一个问题自然交权。',
     },
   );
@@ -283,7 +274,6 @@ export function defineTurnPolicy(policy: TurnFields, pacing: TeacherPacing): Tur
       ),
       ...(policy.insertKeypoint ? { insert_keypoint: Type.Optional(insertKeypoint) } : {}),
       ...(policy.resolution ? { resolution: Type.Optional(resolution) } : {}),
-      ...(policy.allowUnverified ? { mark_unverified: markUnverified } : {}),
       panels: Type.Array(
         policy.diagram ? PanelSchema : Type.Omit(PanelSchema, ['diagram'], strict),
         panelList,
@@ -364,7 +354,6 @@ export function teacherTurnPolicy(context: TeacherTurnContext): TurnPolicy {
   }
 
   const canAssess = active && substantive && ask?.checkpoint === 'verify';
-  const allowUnverified = active && !!ask && substantive;
   return defineTurnPolicy(
     {
       phase:
@@ -380,10 +369,9 @@ export function teacherTurnPolicy(context: TeacherTurnContext): TurnPolicy {
         context.progress.insertedCount < 2 &&
         keypoints.length < liveLessonKeypointCount.maxItems,
       resolution: canAssess,
-      allowUnverified,
       transferAsk: active && !!ask && substantive && ask.checkpoint !== 'verify',
       diagram: true,
-      nextAsk: (canAssess || allowUnverified) && last ? 'conditional' : 'required',
+      nextAsk: canAssess && last ? 'conditional' : 'required',
     },
     pacing,
   );
@@ -436,6 +424,7 @@ const reserved = new Set([
   'checkpoint',
   'keypoint_complete',
   'keypoint_unverified',
+  'mark_unverified',
   'svg',
   'svg_markup',
   '__proto__',
