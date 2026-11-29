@@ -136,7 +136,7 @@ const PanelSchema = Type.Object(
         ),
         {
           minItems: 1,
-          maxItems: 6,
+          maxItems: 12,
           description:
             '仅在有精确数值推导时填写；非数学课请省略。同一板书的正文、公式、字幕与配图可用 {{key}} 引用。',
         },

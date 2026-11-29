@@ -31,8 +31,8 @@ export const StructureDiagramSpecSchema = Type.Object(
   {
     kind: Type.Literal('structure'),
     layout: Type.Optional(Type.Union([Type.Literal('flow'), Type.Literal('cycle')])),
-    nodes: Type.Array(StructureNodeSchema, { minItems: 2, maxItems: 6 }),
-    edges: Type.Array(StructureEdgeSchema, { maxItems: 10 }),
+    nodes: Type.Array(StructureNodeSchema, { minItems: 2, maxItems: 8 }),
+    edges: Type.Array(StructureEdgeSchema, { maxItems: 14 }),
     caption: Type.Optional(labelText(48)),
   },
   strict,
@@ -182,15 +182,15 @@ function compileStructure(spec: Static<typeof StructureDiagramSpecSchema>): stri
   const n = spec.nodes.length;
   const positions = new Map<string, { cx: number; cy: number; w: number; h: number }>();
   // Keep boxes slightly leaner so adjacent arrows and elevated edge labels have clear breathing room.
-  const boxW = n <= 3 ? 94 : 86;
-  const boxH = 44;
+  const boxW = n <= 3 ? 94 : n <= 6 ? 86 : 76;
+  const boxH = n <= 6 ? 44 : 38;
   const topH = spec.caption ? H - 30 : H - 14;
   const midY = topH / 2 + 6;
   const isCycle = spec.layout === 'cycle' || (spec.layout !== 'flow' && n >= 4);
 
   if (isCycle) {
-    const rx = Math.min(140, W / 2 - boxW / 2 - 18);
-    const ry = Math.min(68, topH / 2 - boxH / 2 - 14);
+    const rx = Math.min(148, W / 2 - boxW / 2 - 16);
+    const ry = Math.min(72, topH / 2 - boxH / 2 - 12);
     spec.nodes.forEach((node, index) => {
       const angle = -Math.PI / 2 + (2 * Math.PI * index) / n;
       positions.set(node.id, {
@@ -199,6 +199,19 @@ function compileStructure(spec: Static<typeof StructureDiagramSpecSchema>): stri
         w: boxW,
         h: boxH,
       });
+    });
+  } else if (n >= 5) {
+    const padX = 18;
+    const cols = Math.ceil(n / 2);
+    const span = W - padX * 2 - boxW;
+    const rowGap = Math.min(46, Math.max(32, topH / 4));
+    spec.nodes.forEach((node, index) => {
+      const row = index < cols ? 0 : 1;
+      const rowCount = row === 0 ? cols : n - cols;
+      const col = row === 0 ? index : index - cols;
+      const cx = rowCount === 1 ? W / 2 : padX + boxW / 2 + (span * col) / (rowCount - 1);
+      const cy = row === 0 ? midY - rowGap : midY + rowGap;
+      positions.set(node.id, { cx, cy, w: boxW, h: boxH });
     });
   } else {
     const padX = 18;

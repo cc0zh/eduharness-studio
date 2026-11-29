@@ -806,21 +806,17 @@ export function auditTeacherNumbers(
         const specPath = `${path}.diagram.spec`;
         if (spec.caption) panelFields.push([`${specPath}.caption`, spec.caption]);
         if (spec.kind === 'structure') {
+          // Audit each structure node/edge independently so distinct instances (e.g. id=1 vs id=2)
+          // do not trigger false cross-node claim conflicts while still catching arithmetic errors.
           for (const [ni, node] of spec.nodes.entries()) {
-            panelFields.push([`${specPath}.nodes[${ni}].label`, node.label]);
+            const nodeFields: Field[] = [[`${specPath}.nodes[${ni}].label`, node.label]];
             if (node.sublabel) {
-              panelFields.push([`${specPath}.nodes[${ni}].sublabel`, node.sublabel]);
-              if (claimName.test(node.label.trim())) {
-                panelFields.push([
-                  `${specPath}.nodes[${ni}]`,
-                  `${node.label.trim()} = ${node.sublabel.trim()}`,
-                ]);
-              }
+              nodeFields.push([`${specPath}.nodes[${ni}].sublabel`, node.sublabel]);
             }
+            review(nodeFields);
           }
           for (const [ei, edgeItem] of spec.edges.entries()) {
-            if (edgeItem.label)
-              panelFields.push([`${specPath}.edges[${ei}].label`, edgeItem.label]);
+            if (edgeItem.label) review([[`${specPath}.edges[${ei}].label`, edgeItem.label]]);
           }
         } else if (spec.kind === 'distribution') {
           for (const [ii, item] of spec.items.entries()) {

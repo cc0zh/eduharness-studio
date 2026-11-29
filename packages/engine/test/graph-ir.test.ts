@@ -234,3 +234,32 @@ test('modelGraphOptions compiles spec IR returned by the graph model with realis
   assert.equal(typeof svg, 'string');
   assert.ok(svg && sanitizeSvg(svg, paletteSet));
 });
+
+test('structure diagram supports up to 8 nodes in 2-row flow layout without horizontal overlap', () => {
+  const svg = compileCopperplateDiagram({
+    kind: 'structure',
+    layout: 'flow',
+    nodes: [
+      { id: 'n1', label: 'main()' },
+      { id: 'n2', label: 'f(5)' },
+      { id: 'n3', label: 'f(4)' },
+      { id: 'n4', label: 'f(3)' },
+      { id: 'n5', label: 'f(2)' },
+      { id: 'n6', label: 'f(1)' },
+      { id: 'n7', label: 'base', highlight: true },
+    ],
+    edges: [
+      { from: 'n1', to: 'n2' },
+      { from: 'n2', to: 'n3' },
+      { from: 'n3', to: 'n4' },
+      { from: 'n4', to: 'n5' },
+      { from: 'n5', to: 'n6' },
+      { from: 'n6', to: 'n7', highlight: true },
+    ],
+    caption: '递归调用栈展开',
+  });
+  assert.ok(sanitizeSvg(svg, paletteSet));
+  const y1 = findTextPosition(svg, 'main()').y;
+  const y5 = findTextPosition(svg, 'f(2)').y;
+  assert.ok(y5 > y1 + 40, `expected 2-row flow layout (row1 y=${y1}, row2 y=${y5})`);
+});

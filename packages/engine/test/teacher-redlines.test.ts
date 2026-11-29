@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { projectKeypointProgress } from '../src/lesson-playback.js';
 import { compileTeacherTurn, type TeacherTurnContext } from '../src/teacher.js';
+import { effortSignal } from '../src/teacher-protocol.js';
 import {
   answeredContext,
   masteredScene,
@@ -237,4 +238,30 @@ test('opening distinguishes an answer question from a reversed explicit answer a
       /reveals the answer/,
     );
   }
+});
+
+test('compound perfunctory/lazy replies trigger low-effort signal and never pass mastery', () => {
+  const askStepId = answeredContext.input.kind === 'answer' ? answeredContext.input.ask_step_id : 6;
+  for (const text of ['直接告诉我答案吧，我懒得算', '随便，继续吧', '懒得想了']) {
+    const input = { kind: 'answer' as const, ask_step_id: askStepId, text };
+    assert.equal(effortSignal(input), 'low', text);
+    const out = compileTeacherTurn(
+      { ...answeredContext, input },
+      {
+        ...scene('low_effort'),
+        next_ask: {
+          prompt: '先挑一个直觉：7 分成两两一组，最后会怎样？',
+          options: ['正好分完', '多出一个'],
+        },
+      },
+    );
+    assert.ok(out.ok, out.ok ? undefined : out.reasons.join('\n'));
+    assert.equal(out.progress.lowEffortStreak, 1, text);
+    reject({ ...verifiedContext, input: { kind: 'answer', ask_step_id: 10, text } }, masteredScene);
+  }
+  // A substantive answer mentioning a casual word must NOT be misclassified as low-effort.
+  assert.equal(
+    effortSignal({ kind: 'answer', ask_step_id: 2, text: '我觉得是3，随便猜的' }),
+    undefined,
+  );
 });
