@@ -96,11 +96,8 @@ test('a substantive answer can resolve a keypoint or mark it unverified without 
     ],
     next_ask: { prompt: '这个循环里哪一步负责读取工具返回？' },
   };
-  const passed = compileTeacherTurn(answeredContext, masteredTurn);
-  assert.equal(passed.ok, true);
-  if (passed.ok) {
-    assert.ok(passed.actions.some((a) => a.type === 'keypoint_complete'));
-  }
+  const blocked = compileTeacherTurn(answeredContext, masteredTurn);
+  assert.equal(blocked.ok, false);
 
   const unverifiedTurn: TeacherTurnOutput = {
     diagnosis: {

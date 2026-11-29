@@ -45,11 +45,7 @@ const finalSkip: TeacherTurnContext = {
 
 const variants: [string, TeacherTurnContext, string[]][] = [
   ['opening', openingContext, ['next_ask', 'diagram']],
-  [
-    'ordinary answered',
-    answeredContext,
-    ['resolution', 'insert_keypoint', 'next_ask', 'transfer', 'diagram'],
-  ],
+  ['ordinary answered', answeredContext, ['insert_keypoint', 'next_ask', 'transfer', 'diagram']],
   [
     'matching substantive verify',
     verifiedContext,
@@ -75,7 +71,7 @@ const variants: [string, TeacherTurnContext, string[]][] = [
   [
     'insertion cap',
     { ...answeredContext, progress: { ...answeredContext.progress, insertedCount: 2 } },
-    ['resolution', 'next_ask', 'transfer', 'diagram'],
+    ['next_ask', 'transfer', 'diagram'],
   ],
 ];
 

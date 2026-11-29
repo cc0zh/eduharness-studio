@@ -363,7 +363,7 @@ export function teacherTurnPolicy(context: TeacherTurnContext): TurnPolicy {
     );
   }
 
-  const canAssess = active && substantive && !!ask;
+  const canAssess = active && substantive && ask?.checkpoint === 'verify';
   const allowUnverified = active && !!ask && substantive;
   return defineTurnPolicy(
     {
