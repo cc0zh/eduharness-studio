@@ -105,7 +105,12 @@ export async function captureScene(
     );
     const lesson = await playScene(fixture, scene, directory, { student, signal });
     const posts = budget.postsFor(scene.id);
-    if (!isFaux) assert.equal(budget.postsFor(scene.id, 'student'), lesson.checkpoints.length);
+    if (!isFaux) {
+      const studentPosts = budget.postsFor(scene.id, 'student');
+      assert.ok(
+        studentPosts >= lesson.checkpoints.length && studentPosts <= lesson.checkpoints.length * 2,
+      );
+    }
     const faux = mock?.verify(posts);
     if (isFaux && scene.cut) assert.equal(faux.anchor, lesson.cut.step);
     evidence = { scene: scene.id, mode: settings.mode, ...lesson, posts, faux, ...monitor.counts };

@@ -58,6 +58,14 @@ function peelTex(source: string) {
       else if (char === '^') {
         const exponent = argument();
         text += exponent === undefined ? '^' : `^(${exponent})`;
+      } else if (char === '_') {
+        const subscript = argument();
+        text +=
+          subscript === undefined
+            ? '_'
+            : subscript.includes('=')
+              ? `_{${subscript}}`
+              : `_${subscript}`;
       } else if (char !== '\\') text += char;
       else {
         const name = /^(?:[a-z]+|.)/is.exec(source.slice(index))?.[0] ?? '';
@@ -139,6 +147,8 @@ const proseAssignment = /^([\p{Script=Han}]{1,24}?|result)\s*(?:等于|为|是|:
 const equality = /(?<![!<>=~])=(?![=>])/;
 const relationBoundary = /[<>]=?|[≤≥]|!=/;
 
+const primeSuffix = /(?:[′″‴]|[a-zA-Z0-9_)\p{Script=Greek}]['′″‴’]+)$/u;
+
 function edge(part: string, last: boolean) {
   const text = part.trim();
   const run = last ? /^[\w+*/^().,% \t-]+/.exec(text) : /[\w+*/^().,% \t-]+$/.exec(text);
@@ -146,7 +156,10 @@ function edge(part: string, last: boolean) {
   const outside = last ? text[run[0].length] : text[run.index - 1];
   if (outside && /[\\[\]{}=<>~±]/.test(outside)) return '';
   const value = run[0].trim();
-  if (!last && outside && /\p{L}/u.test(outside) && /^[+*/(-]/.test(run[0])) return '';
+  if (!last && outside) {
+    if (/\p{L}/u.test(outside) && (/^[+*/(-]/.test(run[0]) || /^[+*/^]/.test(value))) return '';
+    if (primeSuffix.test(text.slice(0, run.index)) && /^[+*/^(-]/.test(value)) return '';
+  }
   return last && outside ? value.replace(/\($/, '').trim() : value;
 }
 
@@ -168,7 +181,8 @@ function* withAsides(clause: string): Generator<string> {
     const inner = clause.slice(start + 1, i);
     if (!equality.test(inner)) continue;
     const preceding = clause[start - 1];
-    if (preceding && /[\w).]/.test(preceding)) continue;
+    if (preceding && (/[\w).]/.test(preceding) || primeSuffix.test(clause.slice(0, start))))
+      continue;
     text += `${clause.slice(offset, start)} `;
     offset = i + 1;
     for (const part of clauses(inner)) yield* withAsides(part);

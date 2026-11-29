@@ -92,7 +92,14 @@ for (const [name, context, enabled] of variants) {
       /\b(?:actions|card_id|page_id|step_id|checkpoint|verify_feedback|boards|spoken)\b/,
     );
     assert.match(prompt, /panels：1–2 项列表/);
+    assert.match(prompt, /1–2 块板书/);
     assert.match(prompt, /panels\[\]\.title：文本，≤48 字/);
+    assert.match(prompt, /panels\[\]\.content：文本，≤500 字/);
+    if ((policy.schema.required as readonly string[] | undefined)?.includes('next_ask')) {
+      assert.match(prompt, /必须给出 next_ask/);
+    }
+    assert.doesNotMatch(prompt, /Approximate text uses up to 15 significant digits/);
+    assert.match(prompt, /panels\[\]\.bindings\[\]\.expression：.*纯数值/);
   });
 }
 
@@ -120,6 +127,7 @@ test('policy schema requires exactly two choices initially and prunes the last s
   );
   const finalPrompt = teacherPrompt(finalPoint, teacherTurnPolicy(finalPoint), [], [], [], [], 0);
   assert.match(finalPrompt, /^next_ask\?：/m);
+  assert.match(finalPrompt, /若最后一个要点判定为 mastered，必须省略 next_ask 直接收尾/);
   assert.match(finalPrompt, /^diagnosis\.status：.*"mastered"/m);
 });
 
@@ -148,4 +156,23 @@ test('working memory includes only one-line conclusions from acknowledged passes
   assert.match(promptThrough(1), /"workingMemory":\[\]/);
   assert.match(promptThrough(2), /"workingMemory":\["两两配对后 仍有剩余的数是奇数。"\]/);
   assert.doesNotMatch(promptThrough(2), /想象桌面上有五块积木/);
+});
+
+test('tight pacing explicitly caps the turn to one panel at the top of scene instructions', () => {
+  const dense: Action[] = Array.from({ length: 49 }, (_, i) => ({
+    type: 'speak',
+    step_id: i + 1,
+    text: '已讲过的一拍。',
+  }));
+  const tightContext: TeacherTurnContext = {
+    ...answeredContext,
+    played: [...dense, ...answeredContext.played],
+    progress: { ...answeredContext.progress, highWater: 60 },
+  };
+  const policy = teacherTurnPolicy(tightContext);
+  assert.equal(policy.pacing.tight, true);
+  const prompt = teacherPrompt(tightContext, policy, [], [], [], [], 0);
+  assert.match(prompt, /本轮仅提交 1 块板书/);
+  assert.match(prompt, /panels：1 项列表/);
+  assert.match(prompt, /next_ask\.options\?：2–4 项列表（文本，≤80 字/);
 });

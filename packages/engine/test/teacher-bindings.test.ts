@@ -43,16 +43,16 @@ test('fraction and negative bindings are atomic in a TeX expression', () => {
   const result = compile({
     bindings: [
       { key: 'ratio', expression: '2/3' },
+      { key: 'decimal_fallback', expression: '1/3', format: 'decimal' },
       { key: 'negative', expression: '-2' },
     ],
-    content: '比率为 {{ratio}}，负数为 {{negative}}。',
-    formula: '{{ratio}}^2+{{negative}}^2=40/9',
+    content: '比率为 {{ratio}}，三分之一为 {{decimal_fallback}}，负数为 {{negative}}。',
+    formula: '{{ratio}}^2+{{decimal_fallback}}+{{negative}}^2=43/9',
   });
   assert.ok(result.ok, result.ok ? undefined : result.reasons.join('\n'));
-  assert.equal(
-    result.actions.find((action) => action.type === 'board')?.formula,
-    String.raw`\frac{2}{3}^2+(-2)^2=40/9`,
-  );
+  const board = result.actions.find((action) => action.type === 'board');
+  assert.equal(board?.content, '比率为 2/3，三分之一为 1/3，负数为 -2。');
+  assert.equal(board?.formula, String.raw`\frac{2}{3}^2+\frac{1}{3}+(-2)^2=43/9`);
 });
 
 test('bad, ambiguous, or unbound templates fail with field diagnostics before playback', () => {
@@ -69,7 +69,7 @@ test('bad, ambiguous, or unbound templates fail with field diagnostics before pl
       /bindings\[0\]\.expression: no exact result/,
     ],
     [
-      { bindings: [{ key: 'bad', expression: '1/3', format: 'decimal' }] },
+      { bindings: [{ key: 'bad', expression: 'sqrt(2)', format: 'decimal' }] },
       /bindings\[0\]\.expression: no exact result/,
     ],
     [
@@ -84,9 +84,9 @@ test('bad, ambiguous, or unbound templates fail with field diagnostics before pl
   }
 });
 
-test('bindings are panel-local and binding/template internals never enter accepted actions', () => {
+test('later panels resolve unambiguous earlier bindings while own bindings override and undeclared/forward refs fail', () => {
   const input = scene('clarifying');
-  const result = compileTeacherTurn(answeredContext, {
+  const inherited = compileTeacherTurn(answeredContext, {
     ...input,
     panels: [
       {
@@ -94,11 +94,71 @@ test('bindings are panel-local and binding/template internals never enter accept
         content: '{{quantity}} 人。',
         bindings: [{ key: 'quantity', expression: '1' }],
       },
-      { title: '二', content: '{{quantity}} 人。' },
+      { title: '二', content: '仍是 {{quantity}} 人。' },
     ],
   });
-  assert.ok(!result.ok);
-  assert.match(result.reasons.join('\n'), /panels\[1\]\.content: undeclared key/);
+  assert.ok(inherited.ok, inherited.ok ? undefined : inherited.reasons.join('\n'));
+  const boards = inherited.actions.filter((action) => action.type === 'board');
+  assert.equal(boards[0]?.content, '1 人。');
+  assert.equal(boards[1]?.content, '仍是 1 人。');
+  assert.doesNotMatch(JSON.stringify(inherited.actions), /\{\{\w+\}\}|"bindings"|"quoted_error"/);
+
+  const overridden = compileTeacherTurn(answeredContext, {
+    ...input,
+    panels: [
+      {
+        title: '一',
+        content: '{{quantity}} 人。',
+        bindings: [{ key: 'quantity', expression: '1' }],
+      },
+      {
+        title: '二',
+        content: '{{quantity}} 人。',
+        bindings: [{ key: 'quantity', expression: '2' }],
+      },
+    ],
+  });
+  assert.ok(overridden.ok);
+  const overriddenBoards = overridden.actions.filter((action) => action.type === 'board');
+  assert.equal(overriddenBoards[0]?.content, '1 人。');
+  assert.equal(overriddenBoards[1]?.content, '2 人。');
+
+  const forwardRef = compileTeacherTurn(answeredContext, {
+    ...input,
+    panels: [
+      { title: '一', content: '{{quantity}} 人。' },
+      {
+        title: '二',
+        content: '{{quantity}} 人。',
+        bindings: [{ key: 'quantity', expression: '1' }],
+      },
+    ],
+  });
+  assert.ok(!forwardRef.ok);
+  assert.match(forwardRef.reasons.join('\n'), /panels\[0\]\.content: undeclared key/);
+});
+
+test('valid LaTeX nested braces in formula pass while undeclared placeholders still fail', () => {
+  for (const formula of [
+    String.raw`\boxed{{2}}`,
+    'w_{{new}} = 2',
+    'x^{{2}} = 4',
+    String.raw`\text{{总长}} = 1+2 = 3`,
+    String.raw`\frac{{1}}{{2}} = 0.5`,
+    '{{2}+{3}} = 5',
+  ]) {
+    const ok = compile({ formula });
+    assert.ok(ok.ok, `${formula}: ${ok.ok ? '' : ok.reasons.join('\n')}`);
+  }
+  for (const badFormula of [
+    '8+4={{missing}}',
+    String.raw`\boxed{{{missing}}}`,
+    '{{a}+{{missing}}}',
+  ]) {
+    const bad = compile({ formula: badFormula });
+    assert.ok(!bad.ok, `expected rejection for ${badFormula}`);
+    assert.match(bad.reasons.join('\n'), /panels\[0\]\.formula: undeclared key/);
+  }
 });
 
 test('all malformed binding placeholders are rejected in the three interpolated fields', () => {
@@ -157,4 +217,21 @@ test('bare arithmetic is audited in resolution, qualitative claims are left to t
   }
   // Numeric integrity does not infer meanings such as “tenfold” from prose.
   assert.ok(compile({ content: '从 90% 到 99%，灵敏度翻十倍。' }).ok);
+
+  // Content up to 500 chars with binding expansion up to 640 chars succeeds; >640 still rejects.
+  const longBinding = { key: 'big', expression: '10^60' };
+  const withinExpansion = compile({
+    bindings: [longBinding],
+    content: `${'表'.repeat(480)}{{big}}`,
+  });
+  assert.ok(
+    withinExpansion.ok,
+    withinExpansion.ok ? undefined : withinExpansion.reasons.join('\n'),
+  );
+  const overExpansion = compile({
+    bindings: [longBinding],
+    content: `${'表'.repeat(400)}${'{{big}}'.repeat(5)}`,
+  });
+  assert.ok(!overExpansion.ok);
+  assert.match(overExpansion.reasons.join('\n'), /expansion is too long/);
 });

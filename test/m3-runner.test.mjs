@@ -1,16 +1,18 @@
 import assert from 'node:assert/strict';
 import { copyFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { createServer } from 'node:http';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { BAYES_DEMO_ID } from '@eduharness-studio/engine';
 import { exportClassroom } from './judge-export-fixture.ts';
 import { captureScene } from './m3/classroom.mjs';
 import { exportScene } from './m3/export-scene.mjs';
+import { liveSceneLimits } from './m3/mode.mjs';
 import transfer from './m3/scenarios/c1-transfer.mjs';
 import { SceneStop } from './m3/scene-stop.mjs';
 import { fauxKey, startScriptedModel } from './m3/scripted-model.mjs';
 import { countedUpstream, fenceM3Tests, ledger, scratch } from './m3/test-loopback.mjs';
-import { rehearsalOptions, runScenes } from './m3-rehearsal.mjs';
+import { rehearsalOptions, rehearsalTimeoutMs, runScenes } from './m3-rehearsal.mjs';
 
 const order = ['C2-pressure', 'C1-transfer', 'C3-interrupt', 'C4-prereq'];
 const flags = (ids) => ids.flatMap((id) => ['--scene', id]);
@@ -53,6 +55,8 @@ test('M3 CLI requires explicit live order and preserves the default faux order',
     rehearsalOptions(['--out-dir', 'unused', ...flags(order)]).scenes.map(({ id }) => id),
     order,
   );
+  assert.equal(rehearsalTimeoutMs(false), 600_000);
+  assert.equal(rehearsalTimeoutMs(true), 1_200_000);
 });
 
 test('M3 ordered run shares reservations and continues after cap, step limit and export refusal', {
@@ -76,7 +80,7 @@ test('M3 ordered run shares reservations and continues after cap, step limit and
       seen.push([scene.id, budget.total()]);
       if (scene.id === order[0]) {
         const post = budget.fetchFor(scene.id, upstream.endpoint);
-        for (let i = 0; i < 35; i++) {
+        for (let i = 0; i < liveSceneLimits[order[0]] - 1; i++) {
           const response = await post(upstream.endpoint, { method: 'POST' });
           assert.equal(response.status, 502);
           await response.text();
@@ -111,29 +115,32 @@ test('M3 ordered run shares reservations and continues after cap, step limit and
       throw new SceneStop('student_failed', 'student_generation_failed');
     },
   );
+  const c2Limit = liveSceneLimits[order[0]];
   assert.deepEqual(seen, [
     [order[0], 0],
-    [order[1], 36],
-    [order[2], 36],
-    [order[3], 36],
+    [order[1], c2Limit],
+    [order[2], c2Limit],
+    [order[3], c2Limit],
   ]);
-  assert.equal(upstream.received.length, 36);
+  assert.equal(upstream.received.length, c2Limit);
   assert.deepEqual(
     run.results.map(({ scene, posts, status, reason }) => [scene, posts, status, reason]),
     [
-      [order[0], 36, 'budget_exhausted', 'scene_post_limit'],
+      [order[0], c2Limit, 'budget_exhausted', 'scene_post_limit'],
       [order[1], 0, 'step_limit', 'lesson_beat_limit'],
       [order[2], 0, 'export_rejected', 'no_student_interaction'],
       [order[3], 0, 'student_failed', 'student_generation_failed'],
     ],
   );
-  assert.equal(run.totalPosts, 36);
+  assert.equal(run.results[0].stage, 'course_generation_failed');
+  assert.equal(run.results[0].failure, 'model_request_failed');
+  assert.equal(run.totalPosts, c2Limit);
   const reservations = ledger(join(out, 'post-ledger.jsonl')).filter(
     ({ event }) => event === 'reserved',
   );
   assert.deepEqual(
     reservations.map(({ seq }) => seq),
-    Array.from({ length: 36 }, (_, i) => i + 1),
+    Array.from({ length: c2Limit }, (_, i) => i + 1),
   );
   for (const result of run.results) {
     const rows = reservations.filter(({ scene }) => scene === result.scene);
@@ -255,4 +262,142 @@ test('M3 export guard scans both injected synthetic keys literally and keeps ref
     });
     assert.ok(!existsSync(join(dir, 'export')));
   }
+});
+
+test('M3 preserves bounded safe 502 failure diagnostics below and at scene POST limit', {
+  timeout: 120_000,
+}, async (t) => {
+  const out = scratch(t);
+  const plainSseServer = createServer((request, response) => {
+    request.once('end', () => {
+      response.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8' });
+      const chunk = {
+        id: 'chatcmpl-invalid',
+        object: 'chat.completion.chunk',
+        created: 1,
+        model: 'loop/m3-tutor',
+        choices: [
+          { index: 0, delta: { role: 'assistant', content: 'plain text' }, finish_reason: 'stop' },
+        ],
+      };
+      response.end(`data: ${JSON.stringify(chunk)}\n\ndata: [DONE]\n\n`);
+    });
+    request.resume();
+  });
+  await new Promise((resolve, reject) =>
+    plainSseServer.once('error', reject).listen(0, '127.0.0.1', resolve),
+  );
+  t.after(
+    () =>
+      new Promise((resolve) => {
+        plainSseServer.close(resolve);
+        plainSseServer.closeAllConnections();
+      }),
+  );
+  const invalidBase = `http://127.0.0.1:${plainSseServer.address().port}/v1`;
+  const invalidEndpoint = `${invalidBase}/chat/completions`;
+  const upstream = await countedUpstream(t);
+  const fakeSk = 'sk-SyntheticLeakMarker1234567890';
+  const longSafeReason = `safe-reason-${'x'.repeat(250)}`;
+  const longLeakyReason = `${'a'.repeat(215)}${credentials.DEEPSEEK_API_KEY}`;
+
+  const run = await runScenes(
+    out,
+    options().scenes,
+    livePolicy,
+    t.signal,
+    async (scene, dir, settings, budget, signal) => {
+      if (scene.id === order[0]) {
+        return captureScene(
+          scene,
+          dir,
+          {
+            ...settings,
+            endpoint: invalidEndpoint,
+            modelEnv: {
+              STUDIO_MODEL_PROVIDER: 'openai-compatible',
+              STUDIO_MODEL_ID: 'loop/m3-tutor',
+              STUDIO_MODEL_BASE_URL: invalidBase,
+              OPENAI_COMPATIBLE_API_KEY: fauxKey,
+            },
+          },
+          budget,
+          signal,
+        );
+      }
+      mkdirSync(dir);
+      if (scene.id === order[1]) {
+        const post = budget.fetchFor(scene.id, upstream.endpoint);
+        for (let i = 0; i < liveSceneLimits[order[1]]; i++) {
+          const response = await post(upstream.endpoint, { method: 'POST' });
+          assert.equal(response.status, 204);
+        }
+        throw new SceneStop('no_handoff', 'answer_generation_failed', undefined, {
+          failure: 'teacher_invalid_output',
+          reasons: ['numeric arithmetic mismatch'],
+        });
+      }
+      if (scene.id === order[2]) {
+        throw new SceneStop('no_handoff', 'lesson_generation_failed', undefined, {
+          failure: 'invalid failure with spaces and extra text',
+          reasons: [
+            `leaked ${fakeSk}`,
+            `leaked ${credentials.DEEPSEEK_API_KEY}`,
+            `leaked ${credentials.OPENROUTER_API_KEY}`,
+            longLeakyReason,
+            longSafeReason,
+            ...Array.from({ length: 10 }, (_, i) => `reason-${i + 1}`),
+          ],
+        });
+      }
+      const stop = new SceneStop('no_handoff', 'lesson_generation_failed', undefined, {
+        failure: credentials.DEEPSEEK_API_KEY,
+        reasons: ['clean diagnostic'],
+      });
+      assert.equal('failure' in stop, false);
+      assert.equal('reasons' in stop, false);
+      throw stop;
+    },
+  );
+
+  // Scene 0: real Chromium 502 below cap preserves failure + reasons
+  const [c2, c1, c3, c4] = run.results;
+  assert.equal(c2.status, 'no_handoff');
+  assert.equal(c2.reason, 'course_generation_failed');
+  assert.equal(c2.failure, 'model_invalid_output');
+  assert.ok(Array.isArray(c2.reasons) && c2.reasons.length > 0 && c2.reasons.length <= 8);
+  assert.ok(c2.reasons.every((r) => typeof r === 'string' && r.length > 0 && r.length <= 220));
+  assert.deepEqual(readJson(join(out, order[0], 'result.json')), c2);
+
+  // Scene 1: 502 at scene POST limit preserves budget_exhausted + original stage, failure & reasons
+  assert.equal(c1.status, 'budget_exhausted');
+  assert.equal(c1.reason, 'scene_post_limit');
+  assert.equal(c1.stage, 'answer_generation_failed');
+  assert.equal(c1.failure, 'teacher_invalid_output');
+  assert.deepEqual(c1.reasons, ['numeric arithmetic mismatch']);
+  assert.deepEqual(readJson(join(out, order[1], 'result.json')), c1);
+
+  // Scene 2: invalid failure dropped, secrets dropped (even multiline or past char 215), bounded to 8 x 220
+  assert.equal(c3.status, 'no_handoff');
+  assert.equal(c3.reason, 'lesson_generation_failed');
+  assert.equal('failure' in c3, false);
+  assert.equal(c3.reasons.length, 8);
+  assert.equal(c3.reasons[0].length, 220);
+  assert.ok(c3.reasons[0].startsWith('safe-reason-'));
+  assert.deepEqual(
+    c3.reasons.slice(1),
+    Array.from({ length: 7 }, (_, i) => `reason-${i + 1}`),
+  );
+  const c3Text = readFileSync(join(out, order[2], 'result.json'), 'utf8');
+  for (const secret of [fakeSk, credentials.DEEPSEEK_API_KEY, credentials.OPENROUTER_API_KEY]) {
+    assert.equal(c3Text.includes(secret), false);
+  }
+
+  // Scene 3: synthetic credential in failure field is dropped, safe reason kept
+  assert.equal('failure' in c4, false);
+  assert.deepEqual(c4.reasons, ['clean diagnostic']);
+  assert.equal(
+    readFileSync(join(out, order[3], 'result.json'), 'utf8').includes(credentials.DEEPSEEK_API_KEY),
+    false,
+  );
 });

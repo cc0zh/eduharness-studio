@@ -3,7 +3,8 @@ import { test } from 'node:test';
 import { Value } from '@sinclair/typebox/value';
 import { createFauxModelGateway } from '../src/models.js';
 import { createTeacherPlanner, teacherTurnPolicy } from '../src/teacher.js';
-import { normalizeTeacherTurn } from '../src/teacher-normalize.js';
+import { normalizeLessonOpening, normalizeTeacherTurn } from '../src/teacher-normalize.js';
+import { LessonBasisSchema } from '../src/teacher-protocol.js';
 import {
   fauxResult,
   localFaux,
@@ -133,4 +134,70 @@ test('configured environment and transient BYOK credentials are both blocked eve
   const serialized = JSON.stringify(accepted);
   assert.equal(serialized.includes(envKey), false);
   assert.equal(serialized.includes(byokKey), false);
+});
+
+test('normalizeLessonOpening omits blank basis objects after stripping empty optional fields', () => {
+  const valid = scene();
+  for (const basis of [
+    { objective: '', examples: [] },
+    { objective: '   ', examples: null, misconceptions: [], sources: [] },
+    { examples: '', misconceptions: null },
+  ]) {
+    const normalized = normalizeLessonOpening({
+      keypoints: [],
+      basis,
+      opening: valid,
+    }) as Record<string, unknown>;
+    assert.equal('basis' in normalized, false, JSON.stringify(normalized));
+  }
+  const kept = normalizeLessonOpening({
+    keypoints: [],
+    basis: {
+      objective: '理解辛普森悖论',
+      examples: [],
+      misconceptions: null,
+      sources: [{ id: 's1', title: '例题', url: '', snippet: '摘要' }],
+    },
+    opening: valid,
+  }) as { basis?: unknown };
+  assert.ok(Value.Check(LessonBasisSchema, kept.basis));
+  assert.deepEqual(kept.basis, {
+    objective: '理解辛普森悖论',
+    sources: [{ id: 's1', title: '例题', snippet: '摘要' }],
+  });
+  const partial = normalizeLessonOpening({
+    keypoints: [],
+    basis: { objective: '', examples: ['真实案例'] },
+    opening: valid,
+  }) as { basis?: unknown };
+  assert.equal(Value.Check(LessonBasisSchema, partial.basis), false);
+});
+
+test('normalizeLessonOpening hoists top-level next_ask only when opening.next_ask is missing', () => {
+  const valid = scene();
+  const { next_ask, ...withoutAsk } = valid;
+  const hoisted = normalizeLessonOpening({
+    keypoints: [],
+    opening: withoutAsk,
+    next_ask: { ...next_ask, extra_note: 'drop me' },
+  }) as { opening: unknown; next_ask?: unknown };
+  assert.equal('next_ask' in hoisted, false);
+  const { schema } = teacherTurnPolicy(openingContext);
+  assert.ok(Value.Check(schema, hoisted.opening));
+  assert.deepEqual((hoisted.opening as { next_ask?: unknown }).next_ask, next_ask);
+
+  const untouched = normalizeLessonOpening({
+    keypoints: [],
+    opening: valid,
+    next_ask: { prompt: '顶层重复问题' },
+  }) as { opening: { next_ask?: unknown }; next_ask?: unknown };
+  assert.deepEqual(untouched.opening.next_ask, valid.next_ask);
+  assert.deepEqual(untouched.next_ask, { prompt: '顶层重复问题' });
+
+  const forbidden = normalizeLessonOpening({
+    keypoints: [],
+    opening: withoutAsk,
+    next_ask: { prompt: '新题？', transfer: true },
+  }) as { opening: unknown };
+  assert.equal(Value.Check(schema, forbidden.opening), false);
 });

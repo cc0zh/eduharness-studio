@@ -98,6 +98,7 @@ export function createTeacherPlanner(
           normalizeOutput: normalizeTeacherTurn,
           maxTokens: 4096,
           attempts: 1,
+          syntaxRetries: 1,
           ...attemptTools,
         });
         modelSpan(durationMs);

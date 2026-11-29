@@ -90,7 +90,7 @@ function calcTraceResult(result: unknown) {
 export const calcVerifyTeacherTool: TeacherTool = {
   name: 'calc_verify',
   description:
-    'Safely evaluate a bounded arithmetic, fraction, or probability expression. Use when numerical verification or a counterexample helps; treat approximate=true as an estimate, never proof of exact equality.',
+    'Safely evaluate a non-trivial multi-step, fraction, combinatorics, or probability expression. Do NOT call for trivial single-step mental arithmetic (e.g. 3+1, 18-5); panel bindings already compute exact expressions automatically. Treat approximate=true as an estimate, never proof of exact equality.',
   parameters: CalcVerifyParamsSchema,
   run: calcVerify,
   traceInput: calcTraceInput,
@@ -228,6 +228,6 @@ export function captureTeacherTools(
 
 export function teacherToolInstructions(tools: readonly StructuredModelTool[], budget: number) {
   return budget > 0
-    ? `仅在需要精确核对数值、分数、概率或反例时才调用工具（剩余 ${budget} 步）；非数值话题或占位算式不调用。若 approximate=true，只能当作估算。工具：${JSON.stringify(tools.map(({ name, description, parameters }) => ({ name, description, parameters })))}`
+    ? `默认直接调用 emit_result 提交分镜，尽量不调用计算工具（剩余 ${budget} 步）。严禁对一眼可知的简单口算（如一步小整数/小数加减乘除，例如 3+1、18-5）或非数值话题调用工具；板书中的精确计算可直接通过 bindings 声明算式由系统自动代入。仅在多步推导、复杂分数化简、排列组合或概率等容易心算出错的场景才调用工具。若 approximate=true，只能当作估算。工具：${JSON.stringify(tools.map(({ name, description, parameters }) => ({ name, description, parameters })))}`
     : '';
 }

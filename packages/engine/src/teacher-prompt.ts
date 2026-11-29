@@ -23,16 +23,26 @@ const phaseInstructions: Record<TurnPhase, string> = {
 };
 
 export function teacherSceneInstructions(policy: TurnPolicy) {
-  const { playedBeats, openPoints, teachingBeats } = policy.pacing;
+  const { playedBeats, openPoints, teachingBeats, tight } = policy.pacing;
+  const panelCap = tight ? '本轮仅提交 1 块板书' : '本轮仅提交 1–2 块板书（绝不超过 2 块）';
+  const hasNextAsk = Object.hasOwn(policy.schema.properties, 'next_ask');
+  const nextAskRequired = (policy.schema.required as readonly string[] | undefined)?.includes(
+    'next_ask',
+  );
+  const nextAskRule = nextAskRequired
+    ? '，且必须给出 next_ask 交权提问'
+    : hasNextAsk
+      ? '；若最后一个要点判定为 mastered，必须省略 next_ask 直接收尾，否则必须给出 next_ask'
+      : '';
   return [
-    '每轮提交一个教学分镜对象，省略不用的可选内容。授课围绕具体情境，不背书或堆砌定义。',
+    `每轮提交一个教学分镜对象，${panelCap}${nextAskRule}，省略不用的可选内容。授课围绕具体情境，不背书或堆砌定义。`,
     `以 30–45 个已上屏动作为目标；一课硬顶 ${lessonBeatLimit} 拍。翻页、板书、标记、字幕、提问和要点结果各占一拍；通常用一块板书接一个判断。`,
     ...(policy.phase === 'opening'
       ? []
       : [
           `已上屏 ${playedBeats} 拍，${openPoints} 个要点尚无结果。预留收尾后还可用 ${Math.max(0, teachingBeats)} 拍；登记结果会释放对应预留。空间不够时省略可选标记、字幕或第二块板书。`,
         ]),
-    '数值用 bindings 声明精确算式（如 {"key":"healthy","expression":"10000-100"}），在同一板书的正文、公式和字幕中用 {{healthy}} 代入，不重复手写结果。没有数值时省略。近似关系用 ≈ 明示。',
+    '精确数值用 bindings 声明纯数字算式（如 {"key":"healthy","expression":"10000-100"}，禁写变量名、不互相引用，通常省略 format），在同一板书的正文、公式和字幕中用 {{healthy}} 代入，不重复手写结果；无理数或近似值不放 bindings，用 ≈ 明示。没有数值时省略。',
     '错算引用只放 quoted_error，正确推导放在正文、公式或字幕；系统会把引用单独标在板书上。',
     phaseInstructions[policy.phase],
     describeTeacherTurn(policy),

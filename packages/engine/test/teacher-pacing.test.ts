@@ -10,6 +10,7 @@ import {
   type TeacherTurnContext,
   teacherTurnPolicy,
 } from '../src/teacher.js';
+import { teacherBeatBudgetReason } from '../src/teacher-pacing.js';
 import { teacherSceneInstructions } from '../src/teacher-prompt.js';
 import {
   answeredContext,
@@ -209,4 +210,67 @@ test('an early cut with two beats of slack cannot turn a scheduled recap back in
   const resumed = compileTeacherTurn(afterFirstOutcome);
   assert.ok(resumed.ok);
   assert.equal(resumed.actions.filter(({ type }) => type === 'keypoint_unverified').length, 1);
+});
+
+test('a final mastered closing turn at beat 63 does not double-reserve recapBeats and still enforces the 70-beat cap', () => {
+  const base = atBeat(63, verifiedContext);
+  const [, ...rest] = base.played;
+  const context: TeacherTurnContext = {
+    ...base,
+    played: [{ type: 'keypoint_complete', step_id: 10, keypoint_id: 'pairs' }, ...rest],
+  };
+  assert.equal(context.played.length, 63);
+  const { next_ask: _omitted, ...closingScene } = masteredScene;
+  const accepted = compileTeacherTurn(context, closingScene);
+  assert.ok(accepted.ok, accepted.ok ? undefined : accepted.reasons.join('\n'));
+  assert.deepEqual(
+    accepted.actions.map(({ type }) => type),
+    ['speak', 'keypoint_complete', 'new_page', 'board', 'highlight', 'speak'],
+  );
+  assert.equal(context.played.length + accepted.actions.length, 69);
+
+  // Every mid-turn interrupt cut before the final beat still closes cleanly within 70 beats.
+  const script = {
+    keypoints: accepted.keypoints,
+    actions: [...context.played, ...accepted.actions],
+  };
+  let state = accepted.initialState;
+  for (const [index, beat] of accepted.actions.slice(0, -1).entries()) {
+    const next = stateAfterScriptBeat(state, beat, false, script);
+    assert.ok(next, `beat ${index} cannot play`);
+    state = next;
+    const cut = truncateOnInterrupt(script.actions, beat.step_id);
+    const interrupted: TeacherTurnContext = {
+      ...context,
+      played: cut.played,
+      state,
+      input: { kind: 'interrupt', text: '等一下。' },
+      progress: accepted.progress,
+    };
+    if (teacherTurnPolicy(interrupted).phase === 'budget-close') {
+      const closed = compileTeacherTurn(interrupted);
+      assert.ok(closed.ok, closed.ok ? undefined : closed.reasons.join('\n'));
+      assert.ok(cut.played.length + closed.actions.length <= 70);
+    }
+  }
+
+  // Over-70 finishing turns and over-reserve non-finishing turns remain rejected.
+  const eightBeats = [...accepted.actions, accepted.actions[5], accepted.actions[5]];
+  assert.match(
+    teacherBeatBudgetReason(63, eightBeats, accepted.keypoints, true) ?? '',
+    /at most 7 new beats/,
+  );
+  const nonFinishing = compileTeacherTurn(context, {
+    ...scene('clarifying'),
+    panels: [
+      {
+        title: '再看一遍',
+        content: '两两配对。',
+        highlight: '两两',
+        voiceover: '再核对一次。',
+      },
+    ],
+  });
+  assert.equal(nonFinishing.ok, false);
+  assert.match(nonFinishing.reasons.join(' '), /beat budget exceeded/);
 });

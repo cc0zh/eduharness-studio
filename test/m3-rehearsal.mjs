@@ -30,6 +30,13 @@ function selectScenes(ids, live) {
   });
 }
 
+function knownCredentials(settings) {
+  const modelKeys = Object.entries(settings.modelEnv ?? {})
+    .filter(([name]) => name.endsWith('_API_KEY'))
+    .map(([, value]) => value);
+  return [...Object.values(settings.exportEnv ?? {}), ...modelKeys].filter(Boolean);
+}
+
 export async function runScenes(directory, scenes, settings, signal, capture = captureScene) {
   const isFaux = settings.mode === 'faux';
   const budget = postBudget(join(directory, 'post-ledger.jsonl'), {
@@ -67,9 +74,17 @@ export async function runScenes(directory, scenes, settings, signal, capture = c
       const exhausted =
         budget.sceneBlocked(scene.id) ||
         (error.status === 'no_handoff' && budget.sceneLimitReached(scene.id));
+      const detail = error.safeDetails(knownCredentials(settings));
       outcome = exhausted
-        ? { status: 'budget_exhausted', reason: 'scene_post_limit' }
-        : { status: error.status, reason: error.message };
+        ? {
+            status: 'budget_exhausted',
+            reason: 'scene_post_limit',
+            ...(error.status === 'no_handoff' && error.message !== 'scene_post_limit'
+              ? { stage: error.message }
+              : {}),
+            ...detail,
+          }
+        : { status: error.status, reason: error.message, ...detail };
     }
     const result = {
       scene: scene.id,
@@ -152,12 +167,14 @@ export function rehearsalOptions(args) {
   };
 }
 
+export const rehearsalTimeoutMs = (live) => (live ? 1_200_000 : 600_000);
+
 async function main() {
   const { live, directory, scenes } = rehearsalOptions(process.argv.slice(2));
   if (live && process.env.STUDIO_TEST_NETWORK_LOG)
     throw new Error('--live cannot run inside the offline network fence');
   const settings = runMode(live, process.env);
-  await rehearse(directory, scenes, settings, AbortSignal.timeout(600_000));
+  await rehearse(directory, scenes, settings, AbortSignal.timeout(rehearsalTimeoutMs(live)));
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

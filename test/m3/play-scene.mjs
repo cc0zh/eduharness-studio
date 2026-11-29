@@ -9,7 +9,10 @@ const button = (page, name) => page.getByRole('button', { name, exact: true });
 
 async function afterModelAction(page, action, matches, stage) {
   const [response] = await Promise.all([page.waitForResponse(matches), action()]);
-  if (response.status() === 502) throw new SceneStop('no_handoff', stage, response.url());
+  if (response.status() === 502) {
+    const body = await response.json().catch(() => undefined);
+    throw new SceneStop('no_handoff', stage, response.url(), body);
+  }
   assert.ok(response.ok(), `Unexpected HTTP ${response.status()} during ${stage}`);
   return response;
 }

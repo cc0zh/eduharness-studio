@@ -18,7 +18,7 @@ import {
   modelGraphOptions,
   TeacherGraphEvidenceSchema,
 } from './teacher-graph.js';
-import { normalizeLessonOpening } from './teacher-normalize.js';
+import { normalizeBySchema, normalizeLessonOpening } from './teacher-normalize.js';
 import { openingTurnPolicy } from './teacher-policy.js';
 import { teacherSceneInstructions } from './teacher-prompt.js';
 import { LessonBasisSchema, TeacherDiagnosisSchema } from './teacher-protocol.js';
@@ -138,10 +138,13 @@ export function isLiveLessonMaterial(
   return material?.openingEvidence !== undefined;
 }
 
+const normalizeCourseOutline = (value: unknown) => normalizeBySchema(value, CourseOutlineSchema);
+
 export function createCourseBlueprintPlanner(gateway: Pick<ModelGateway, 'generate'>) {
   return async function plan(id: string, answers: IntakeAnswers) {
     const result = await gateway.generate({
       schema: CourseOutlineSchema,
+      normalizeOutput: normalizeCourseOutline,
       maxTokens: 4096,
       prompt: [
         'Create a specific, concise, Chinese-language curriculum for this learner.',
@@ -196,6 +199,7 @@ export function createCourseLessonPlanner(
           normalizeOutput: normalizeLessonOpening,
           maxTokens: 4096,
           attempts: 1,
+          syntaxRetries: 1,
           ...attemptTools,
           prompt: [
             'Prepare one concise, Chinese-language whiteboard lesson with no external search.',

@@ -45,7 +45,7 @@ test('M3 student gets only acknowledged whiteboard material and the current ques
           /隐藏诊断|未确认的答案|待播队列|早先的输入|以前的提问|私有规划/,
         );
         assert.equal(input.signal, signal);
-        assert.equal(input.attempts, 1);
+        assert.equal(input.attempts, 2);
         assert.equal(input.maxTokens, 256);
         assert.equal(Value.Check(input.schema, { text: '  ' }), false);
         assert.equal(Value.Check(input.schema, { text: '字'.repeat(501) }), false);
@@ -130,4 +130,21 @@ test('M3 student drops provider error details and does not dispatch on an aborte
   });
   await assert.rejects(student('follow', snapshot, AbortSignal.abort()), { name: 'AbortError' });
   assert.equal(calls, 1);
+});
+
+test('M3 student low-effort prompts guide short perfunctory replies aligned with effortSignal', async () => {
+  const prompts = [];
+  const student = createLiveStudent(
+    {
+      async generate(input) {
+        prompts.push(input.prompt);
+        return { value: { text: '继续吧' } };
+      },
+    },
+    [key],
+  );
+  await student('low_effort', snapshot, new AbortController().signal);
+  await student('low_effort_again', snapshot, new AbortController().signal);
+  assert.match(prompts[0], /仅限原样使用.*(?:继续|直接讲吧)/);
+  assert.match(prompts[1], /仅限原样使用.*(?:随便|继续)/);
 });

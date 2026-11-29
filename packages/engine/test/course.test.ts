@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { createCourseLessonPlanner, validateLessonMaterial } from '../src/course.js';
+import {
+  createCourseBlueprintPlanner,
+  createCourseLessonPlanner,
+  validateLessonMaterial,
+} from '../src/course.js';
 import type { CourseBlueprint, LessonRef } from '../src/protocol.js';
 import {
   fauxNativeCall,
@@ -276,4 +280,65 @@ test('live planning rejects five points and accepts four genuine, distinct point
   assert.match(overLimit?.reasons.join(' ') ?? '', /keypoints: too many items/);
   assert.match(repeated?.reasons.join(' ') ?? '', /distinct/);
   assert.equal(material.basis, undefined);
+});
+
+test('course blueprint planner strips harmless extra properties while keeping sensitive and reserved checks', async () => {
+  const faux = localFaux();
+  const unit1 = {
+    id: 'u1',
+    title: '直观理解',
+    lessons: [
+      {
+        id: 'l1',
+        title: '一步步下山',
+        summary: '用一维曲线理解步长与斜率。',
+        depth: 'intuition',
+        estimatedMinutes: 8,
+      },
+    ],
+  };
+  const unit2 = {
+    title: '步长与震荡',
+    objective: 'extra unit field from model',
+    lessons: [
+      {
+        title: '学习率过大为何震荡',
+        summary: '比较不同学习率下的更新轨迹。',
+        depth: 'application',
+      },
+    ],
+  };
+  const outline: Parameters<typeof fauxResult>[0] = {
+    title: '梯度下降入门',
+    topic: 'extra top-level note',
+    units: [unit1, unit2],
+  };
+  const answers = {
+    topic: '梯度下降',
+    foundation: 'familiar' as const,
+    goal: 'apply' as const,
+  };
+  faux.setResponses([
+    fauxResult({
+      title: '梯度下降入门',
+      units: [{ ...unit1, api_key: 'sk-fake-secret' }],
+    }),
+    fauxResult(outline),
+  ]);
+  const { blueprint } = await createCourseBlueprintPlanner(faux.gateway)('course-gd', answers);
+  assert.equal(faux.state.callCount, 2);
+  assert.equal(blueprint.title, '梯度下降入门');
+  assert.equal(blueprint.units.length, 2);
+  assert.equal(blueprint.units[1]?.title, '步长与震荡');
+
+  faux.setResponses([
+    fauxResult({
+      title: '梯度下降入门',
+      units: [{ ...unit1, svg_markup: '<svg/>' }],
+    }),
+    fauxResult(outline),
+  ]);
+  const second = await createCourseBlueprintPlanner(faux.gateway)('course-gd-2', answers);
+  assert.equal(second.blueprint.units.length, 2);
+  assert.equal(faux.state.callCount, 4);
 });

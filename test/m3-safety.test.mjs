@@ -73,13 +73,17 @@ test('M3 live authorization cannot raise the hard ceilings', (t) => {
   }
   assert.equal(runMode(true, { ...liveEnv, M3_LIVE_POST_BUDGET: '114' }).limit, 114);
   assert.deepEqual(liveSceneLimits, {
-    'C2-pressure': 36,
-    'C1-transfer': 30,
-    'C3-interrupt': 18,
-    'C4-prereq': 30,
+    'C2-pressure': 30,
+    'C1-transfer': 28,
+    'C3-interrupt': 28,
+    'C4-prereq': 28,
   });
+  assert.equal(
+    Object.values(liveSceneLimits).reduce((sum, n) => sum + n, 0),
+    114,
+  );
   assert.throws(() => {
-    liveSceneLimits['C2-pressure'] = 37;
+    liveSceneLimits['C2-pressure'] = 31;
   }, TypeError);
   const budget = postBudget(file, { mode: 'live', limit: 114 });
   assert.throws(() => budget.fetchFor('unknown', endpoint), /Unapproved live scene/);
@@ -121,35 +125,35 @@ test('M3 lower total fuse reserves before concurrent dispatch across scenes', as
   );
 });
 
-test('M3 scene fuse shares the C2 limit and stops the student POST #37 at the wire', async (t) => {
+test('M3 scene fuse shares the C2 limit and stops the student POST #31 at the wire', async (t) => {
   const file = join(scratch(t), 'ledger.jsonl');
   const { endpoint: url, received } = await countedUpstream(t);
   const budget = postBudget(file, { mode: 'live', limit: 114 });
   const c2 = budget.fetchFor('C2-pressure', url);
   const student = budget.fetchFor('C2-pressure', url, { actor: 'student' });
   const results = await Promise.allSettled([
-    ...Array.from({ length: 35 }, () => c2(url, post)),
+    ...Array.from({ length: 29 }, () => c2(url, post)),
     student(url, post),
     student(url, post),
   ]);
-  assert.equal(received.length, 36, 'C2 POST #37 reached the upstream');
-  assert.deepEqual(received, Array(36).fill('POST /model'), 'C2 POST #37 reached the upstream');
+  assert.equal(received.length, 30, 'C2 POST #31 reached the upstream');
+  assert.deepEqual(received, Array(30).fill('POST /model'), 'C2 POST #31 reached the upstream');
   assert.equal(
-    results.slice(0, 36).every(({ value }) => value?.status === 204),
+    results.slice(0, 30).every(({ value }) => value?.status === 204),
     true,
   );
-  assert.equal(results[36].reason?.status, 'budget_exhausted');
-  assert.equal(budget.postsFor('C2-pressure'), 36);
-  assert.equal(budget.postsFor('C2-pressure', 'teacher'), 35);
+  assert.equal(results[30].reason?.status, 'budget_exhausted');
+  assert.equal(budget.postsFor('C2-pressure'), 30);
+  assert.equal(budget.postsFor('C2-pressure', 'teacher'), 29);
   assert.equal(budget.postsFor('C2-pressure', 'student'), 1);
   budget.assertHealthy();
   const c1 = budget.fetchFor('C1-transfer', url);
   assert.equal((await c1(url, post)).status, 204);
-  assert.equal(received.length, 37);
+  assert.equal(received.length, 31);
   const { event, scope, actor, scenePosts } = ledger(file).find((row) => row.scope === 'scene');
   assert.deepEqual(
     { event, scope, actor, scenePosts },
-    { event: 'budget_exhausted', scope: 'scene', actor: 'student', scenePosts: 36 },
+    { event: 'budget_exhausted', scope: 'scene', actor: 'student', scenePosts: 30 },
   );
 });
 
@@ -158,10 +162,10 @@ test('M3 authorizes all 114 POSTs but total fuse stops POST #115 at the wire', a
   const { endpoint: url, received } = await countedUpstream(t);
   const budget = postBudget(file, { mode: 'live', limit: 114 });
   for (const [scene, count] of [
-    ['C2-pressure', 36],
-    ['C1-transfer', 30],
-    ['C3-interrupt', 18],
-    ['C4-prereq', 30],
+    ['C2-pressure', 30],
+    ['C1-transfer', 28],
+    ['C3-interrupt', 28],
+    ['C4-prereq', 28],
   ]) {
     const call = budget.fetchFor(scene, url);
     for (let i = 0; i < count; i++) assert.equal((await call(url, post)).status, 204);

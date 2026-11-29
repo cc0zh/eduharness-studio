@@ -40,7 +40,7 @@ const answerRequest =
   /^(?:(?:请|能不能|能|可以)?给(?:我)?(?:点|个|一点|一个)?提示(?:吧|吗)?|(?:老师\s*)?(?:请|能不能|能|可以)?(?:直接)?(?:告诉我|给我|说出|说|讲)(?:一下)?(?:正确)?答案(?:吧|吗)?|(?:求|要)(?:正确)?答案|(?:please |just )?tell me the answer)$/;
 const acknowledgement =
   /^(?:老师|好(?:的|吧)?|ok(?:ay)?|行|可以|收到|(?:我)?(?:知道|懂|明白|理解)了|是的|对的|没错)$/;
-const perfunctory = /^(?:继续(?:吧)?|直接讲(?:吧)?|嗯+|随便|continue|go on)$/;
+const perfunctory = /^(?:继续(?:吧)?|直接讲(?:吧)?|嗯+|随便(?:吧)?|continue|go on)$/;
 
 function noSubstantiveAnswer(text: string, chosen: boolean) {
   const clauses = text

@@ -3,15 +3,68 @@ import { Value } from '@sinclair/typebox/value';
 import type { StructuredModelTool } from './structured-model.js';
 import {
   hasSensitiveFields,
+  parseJsonObjectFromText,
+  recoverArgumentsFromError,
+  type StructuredToolCall,
   schemaReasons,
   sensitiveOutputReason,
   stripBlankOptionalFields,
+  type ToolArgumentsError,
 } from './structured-model-output.js';
 
-export interface StructuredToolCall {
-  id: string;
-  name: string;
-  arguments: Record<string, unknown>;
+export type { StructuredToolCall, ToolArgumentsError } from './structured-model-output.js';
+
+interface AssistantContentPart {
+  type: string;
+  id?: string;
+  name?: string;
+  arguments?: Record<string, unknown>;
+  argumentsError?: string;
+  text?: string;
+}
+
+function classifyArgumentsError(argumentsError: string): ToolArgumentsError {
+  const firstLine = argumentsError.split('\n', 1)[0] ?? '';
+  return firstLine.includes('must be a JSON object') ? 'non_object' : 'malformed_json';
+}
+
+export function extractStructuredToolCalls(
+  content: readonly AssistantContentPart[],
+  stopReason: string,
+  outputTool: string,
+): StructuredToolCall[] {
+  const calls = content.flatMap((part): StructuredToolCall[] => {
+    if (part.type !== 'toolCall' || typeof part.id !== 'string' || typeof part.name !== 'string') {
+      return [];
+    }
+    if (part.argumentsError) {
+      const recovered = recoverArgumentsFromError(part.argumentsError);
+      if (recovered) return [{ id: part.id, name: part.name, arguments: recovered }];
+      return [
+        {
+          id: part.id,
+          name: part.name,
+          arguments: {},
+          argumentsError: classifyArgumentsError(part.argumentsError),
+        },
+      ];
+    }
+    return [{ id: part.id, name: part.name, arguments: part.arguments ?? {} }];
+  });
+  if (
+    stopReason === 'toolUse' &&
+    calls.length === 1 &&
+    calls[0].name === outputTool &&
+    !calls[0].argumentsError &&
+    Object.keys(calls[0].arguments).length === 0
+  ) {
+    const text = content
+      .flatMap((part) => (part.type === 'text' && typeof part.text === 'string' ? [part.text] : []))
+      .join('\n');
+    const recovered = parseJsonObjectFromText(text);
+    if (recovered) calls[0] = { ...calls[0], arguments: recovered };
+  }
+  return calls;
 }
 
 export interface StructuredToolDefinition {
@@ -30,6 +83,7 @@ interface ContentPart {
   type: string;
   id?: string;
   arguments?: Record<string, unknown>;
+  argumentsError?: string;
 }
 
 interface ToolCallMessage {
@@ -48,10 +102,15 @@ export function redactToolCallArguments<TMessage extends ToolCallMessage>(
   return {
     ...message,
     content: message.content.flatMap((part) => {
-      if (part.type !== 'toolCall' || !part.id || !callIds.has(part.id) || !part.arguments)
-        return rejectedSubmission ? [] : [part];
+      if (part.type !== 'toolCall' || !part.id || !callIds.has(part.id) || !part.arguments) {
+        if (rejectedSubmission) return [];
+        if (part.argumentsError === undefined) return [part];
+        const { argumentsError: _discarded, ...cleanPart } = part;
+        return [cleanPart];
+      }
+      const { argumentsError: _discarded, ...cleanPart } = part;
       return {
-        ...part,
+        ...cleanPart,
         arguments: rejectedSubmission
           ? {}
           : Object.fromEntries(
@@ -71,6 +130,7 @@ interface LoopOptions<S extends TSchema, TMessage> {
   tools: readonly StructuredModelTool[];
   toolLimit: number;
   attempts: 1 | 2;
+  syntaxRetries?: 0 | 1;
   normalizeOutput?: (value: unknown) => unknown;
   reflectsCredential: (value: unknown) => boolean;
   output: StructuredToolDefinition;
@@ -86,6 +146,9 @@ interface LoopOptions<S extends TSchema, TMessage> {
     rejectedSubmission?: boolean,
   ) => TMessage;
 }
+
+const safeSyntaxRetryPrompt =
+  'emit_result arguments were malformed JSON. Re-emit the complete structured result as a single valid JSON object inside value: use 「」 or “” instead of unescaped ASCII double quotes, avoid trailing commas, and close every brace and bracket.';
 
 function schemaCorrection(reasons: readonly string[]) {
   return `model_invalid_output: the structured result violated these constraints: ${reasons.join('; ')}. Correct only the reported fields; do not repeat rejected values or include secrets.`;
@@ -110,12 +173,15 @@ export async function runStructuredModelLoop<S extends TSchema, TMessage>(
   const messages = [...options.messages];
   let toolCallsUsed = 0;
   let toolRoundsLeft = options.toolLimit;
+  const maxSyntaxRetries = options.syntaxRetries ?? 0;
+  let syntaxRetriesLeft = maxSyntaxRetries;
   let invalidOutputs = 0;
   let invalidReasons = ['expected one final structured result'];
 
   // Tool exchanges never consume a submission. Once exhausted, only emit_result is offered.
   while (invalidOutputs < options.attempts) {
-    const useTools = toolRoundsLeft > 0 && toolCallsUsed < options.toolLimit;
+    const inSyntaxRetry = syntaxRetriesLeft < maxSyntaxRetries;
+    const useTools = !inSyntaxRetry && toolRoundsLeft > 0 && toolCallsUsed < options.toolLimit;
     const tools = [
       options.output,
       ...(useTools
@@ -129,18 +195,48 @@ export async function runStructuredModelLoop<S extends TSchema, TMessage>(
     const response = await options.complete({
       messages,
       tools,
-      correction: invalidOutputs > 0,
+      correction: invalidOutputs > 0 || inSyntaxRetry,
     });
     const [call, extra] = response.calls;
-    if (options.reflectsCredential(response.message)) {
+    if (
+      options.reflectsCredential(response.message) ||
+      response.calls.some((entry) => options.reflectsCredential(entry.arguments))
+    ) {
       invalidReasons = [sensitiveOutputReason];
       invalidOutputs++;
       continue;
     }
+    if (response.stopReason === 'length') {
+      invalidReasons = [
+        'emit_result output was truncated at the token limit; return a shorter, valid JSON object',
+      ];
+      invalidOutputs++;
+      continue;
+    }
     if (response.stopReason === 'toolUse' && call?.name === options.output.name && !extra) {
+      if (call.argumentsError) {
+        invalidReasons = [
+          call.argumentsError === 'non_object'
+            ? 'emit_result arguments must be a valid JSON object containing only the required value field'
+            : 'emit_result arguments were malformed JSON; ensure valid JSON string escaping without unescaped double quotes',
+        ];
+        if (syntaxRetriesLeft > 0) {
+          syntaxRetriesLeft--;
+          messages.push(options.redactToolArguments(response.message, [call], true));
+          messages.push(options.appendToolResult(call, safeSyntaxRetryPrompt, true));
+          continue;
+        }
+        invalidOutputs++;
+        if (invalidOutputs < options.attempts) {
+          messages.push(options.redactToolArguments(response.message, [call], true));
+          messages.push(options.appendToolResult(call, schemaCorrection(invalidReasons), true));
+        }
+        continue;
+      }
       const args = call.arguments;
       const objectArgs = args !== null && typeof args === 'object' && !Array.isArray(args);
       const hasValue = objectArgs && Object.hasOwn(args, 'value');
+      const emptyArgs = objectArgs && Object.keys(args).length === 0;
       const badEnvelope = !objectArgs || (hasValue && Object.keys(args).length !== 1);
       const envelopeReason = 'emit_result must contain only the required value field';
       const sensitive = hasSensitiveFields(args);
@@ -154,6 +250,10 @@ export async function runStructuredModelLoop<S extends TSchema, TMessage>(
         );
         if (Value.Check(options.schema, candidate)) {
           if (!sensitive) return { value: candidate, toolCallsUsed };
+        } else if (emptyArgs) {
+          invalidReasons.push(
+            'emit_result arguments were empty; pass the complete structured result inside the required value field',
+          );
         } else {
           if (!hasValue) invalidReasons.push(envelopeReason);
           invalidReasons.push(...schemaReasons(options.schema, candidate));
@@ -187,6 +287,14 @@ export async function runStructuredModelLoop<S extends TSchema, TMessage>(
             options.appendToolResult(
               invocation,
               'Return the structured result separately, after any other tool calls.',
+              true,
+            ),
+          );
+        } else if (invocation.argumentsError) {
+          messages.push(
+            options.appendToolResult(
+              invocation,
+              'Tool arguments were malformed JSON; ensure valid JSON object syntax.',
               true,
             ),
           );

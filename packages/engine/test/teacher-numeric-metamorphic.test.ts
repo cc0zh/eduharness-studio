@@ -267,3 +267,69 @@ test('parenthesized teacher work remains audited independently of quoted_error',
   }
   acceptance({ content: '式子里的 (8+4)×2=24；x(8+4)=15。', quoted_error });
 });
+
+test('derivative and prime function notations are not misread as bare parenthesized numbers', () => {
+  for (const good of [
+    "f'(-1.4) = 2×(-1.4) = -2.8",
+    'f′(-1.4) = 2×(-1.4) = -2.8',
+    'f′(-1.4) = -2.8',
+    "f''(2) = 4",
+    'f’(-1.4) = -2.8',
+    "f_1'(-1.4) = -2.8",
+    'f_1(-1.4) = -2.8',
+    String.raw`\nabla f(-1.4) = -2.8`,
+    "w' = 2 - 0.1 * (-2.8) = 2.28",
+    "w' + 1 = 3",
+    String.raw`f'(x)\big|_{x=-1.4} = -2.8`,
+  ]) {
+    for (const field of fields) {
+      acceptance(panelWithEquation(field, good));
+    }
+  }
+  assertNumericConflict(
+    rejection({ content: "计算导数：f'(-1.4) = 2×(-1.4) = -2.9" }),
+    'content',
+    '-14/5',
+    '-29/10',
+  );
+  assertNumericConflict(rejection({ content: "他说'8+4=13'" }), 'content', '12', '13');
+});
+
+test('non-terminating fractions tolerate half-ULP rounded decimals and percents without weakening exact checks', () => {
+  for (const good of [
+    '81/87 = 93.1%',
+    '234/270 = 86.7%',
+    '90/981 = 9.17%',
+    '1/3 = 0.33',
+    '(81/87) * 100 = 93.1',
+    '81/87 = 0.931 = 93.1%',
+  ]) {
+    for (const field of fields) {
+      acceptance(panelWithEquation(field, good));
+    }
+  }
+  acceptance({
+    formula: String.raw`\text{成功率}=\frac{81}{87}`,
+    content: '成功率 = 93.1%。',
+  });
+  for (const [bad, correct, conflicting] of [
+    ['81/87 = 90%', '27/29', '9/10'],
+    ['81/87 = 93.2%', '27/29', '233/250'],
+    ['81/87 = 1', '27/29', '1'],
+    ['90/981 = 10%', '10/109', '1/10'],
+    ['10000 - 100 = 9000', '9900', '9000'],
+    ['1/4 = 0.2', '1/4', '1/5'],
+    ['81/87 = 93.1% = 93%', '931/1000', '93/100'],
+  ] as const) {
+    assertNumericConflict(rejection({ content: `核对：${bad}` }), 'content', correct, conflicting);
+  }
+  assertNumericConflict(
+    rejection({
+      formula: String.raw`\text{成功率}=\frac{81}{87}`,
+      content: '成功率 = 90%。',
+    }),
+    'content',
+    '27/29',
+    '9/10',
+  );
+});

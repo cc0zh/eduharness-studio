@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
+import { createServer } from 'node:http';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { startLiveLoopback } from './m3/live-loopback.mjs';
@@ -208,4 +209,74 @@ test('M3 --live refuses an escaped credential on the played board before any stu
   assert.equal(reservations.length, 2);
   assert.deepEqual(run.cells, []);
   assert.ok(!existsSync(join(out, scene.id, 'export')));
+});
+
+test('M3 --live retries a transient student output glitch within the bounded student POST count', {
+  timeout: 120_000,
+}, async (t) => {
+  const out = scratch(t);
+  const mock = await startLiveLoopback(t);
+  let glitched = false;
+  const proxy = createServer(async (request, response) => {
+    const chunks = [];
+    for await (const chunk of request) chunks.push(chunk);
+    const body = Buffer.concat(chunks);
+    const parsed = JSON.parse(body.toString('utf8'));
+    const userPrompt = parsed.messages?.find(({ role }) => role === 'user')?.content ?? '';
+    if (!glitched && typeof userPrompt === 'string' && userPrompt.startsWith('模拟学生：')) {
+      glitched = true;
+      response.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8' });
+      const badChunk = {
+        id: 'chatcmpl-glitch',
+        object: 'chat.completion.chunk',
+        created: 1,
+        model: mock.env.STUDIO_MODEL_ID,
+        choices: [
+          { index: 0, delta: { role: 'assistant', content: 'plain text' }, finish_reason: 'stop' },
+        ],
+      };
+      response.end(`data: ${JSON.stringify(badChunk)}\n\ndata: [DONE]\n\n`);
+      return;
+    }
+    const upstream = await fetch(mock.endpoint, {
+      method: request.method,
+      headers: {
+        'content-type': request.headers['content-type'] ?? 'application/json',
+        authorization: request.headers.authorization ?? '',
+      },
+      body,
+    });
+    const text = await upstream.text();
+    response.writeHead(upstream.status, {
+      'content-type': upstream.headers.get('content-type') ?? 'text/event-stream; charset=utf-8',
+    });
+    response.end(text);
+  });
+  await new Promise((resolve, reject) =>
+    proxy.once('error', reject).listen(0, '127.0.0.1', resolve),
+  );
+  t.after(
+    () =>
+      new Promise((resolve) => {
+        proxy.close(resolve);
+        proxy.closeAllConnections();
+      }),
+  );
+  const base = `http://127.0.0.1:${proxy.address().port}/v1`;
+  const proxyMock = {
+    endpoint: `${base}/chat/completions`,
+    env: { ...mock.env, STUDIO_MODEL_BASE_URL: base },
+  };
+  const { scenes, settings } = options(out, proxyMock, 114);
+  const [scene] = scenes;
+  const run = await runScenes(out, [scene], settings, t.signal);
+  mock.verify([scene.id]);
+  assert.equal(glitched, true);
+  assert.equal(run.results.length, 1);
+  const [result] = run.results;
+  const captured = readJson(join(out, scene.id, 'capture.json'));
+  assert.equal(result.status, 'completed');
+  assert.equal(result.studentPosts, captured.checkpoints.length + 1);
+  assert.equal(run.cells.length, 1);
+  assert.equal(run.sessions.length, 1);
 });

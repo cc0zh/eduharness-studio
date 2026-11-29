@@ -4,6 +4,10 @@ import type { ModelCatalogEntry, ModelStatus } from './model-protocol.js';
 export const structuredOutputTool = 'emit_result';
 export const maxStructuredAttempts = 2;
 
+export function structuredSystemPrompt(hasTools: boolean, correction: boolean): string {
+  return `Return exactly one ${structuredOutputTool} tool call with a valid JSON object containing the required value field (use 「」 or “” instead of raw ASCII " inside Chinese string values, escape any remaining " as \\", and never return empty {} arguments).${hasTools ? ' Prefer calling emit_result directly without extra tool calls; only call a calculation tool for non-trivial multi-step, fraction, combinatorics, or probability checks—never for conceptual topics or trivial single-step arithmetic (like 3+1 or 18-5), and use panel bindings for exact expressions.' : ''}${correction ? ' Correct the previous output or tool use.' : ''}`;
+}
+
 export interface StructuredModelRequest<S extends TSchema> {
   schema: S;
   prompt: string;
@@ -12,6 +16,8 @@ export interface StructuredModelRequest<S extends TSchema> {
   maxTokens?: number;
   /** A caller with its own correction loop can take ownership of retries. */
   attempts?: 1 | 2;
+  /** Bounded wire-level retry for malformed emit_result JSON arguments (0 or 1). */
+  syntaxRetries?: 0 | 1;
   /** Cheap, request-local syntax cleanup before strict output validation. */
   normalizeOutput?: (value: unknown) => unknown;
   tools?: readonly StructuredModelTool[];
@@ -19,16 +25,15 @@ export interface StructuredModelRequest<S extends TSchema> {
 }
 
 export function validModelRequestBudget({
-  timeoutMs,
-  maxTokens,
-  attempts,
-  tools,
-  maxToolCalls,
-}: Required<
-  Pick<
-    StructuredModelRequest<TSchema>,
-    'timeoutMs' | 'maxTokens' | 'attempts' | 'tools' | 'maxToolCalls'
-  >
+  timeoutMs = 30_000,
+  maxTokens = 2048,
+  attempts = maxStructuredAttempts,
+  syntaxRetries = 0,
+  tools = [],
+  maxToolCalls = 0,
+}: Pick<
+  StructuredModelRequest<TSchema>,
+  'timeoutMs' | 'maxTokens' | 'attempts' | 'syntaxRetries' | 'tools' | 'maxToolCalls'
 >): boolean {
   return (
     Number.isSafeInteger(timeoutMs) &&
@@ -37,6 +42,7 @@ export function validModelRequestBudget({
     Number.isSafeInteger(maxTokens) &&
     maxTokens >= 1 &&
     (attempts === 1 || attempts === maxStructuredAttempts) &&
+    (syntaxRetries === 0 || syntaxRetries === 1) &&
     Number.isSafeInteger(maxToolCalls) &&
     maxToolCalls >= 0 &&
     maxToolCalls <= 2 &&

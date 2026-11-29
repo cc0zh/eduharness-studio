@@ -309,3 +309,47 @@ test('M2.5 beat-6 interrupt replay corrects a bare emit_result before the record
     },
   ]);
 });
+
+test('course unlock retries malformed emit_result JSON via inner syntax retry and outer retry without leaking raw arguments', async (t) => {
+  const { app, course, faux, structured } = setup(t);
+  const locked = course.units
+    .flatMap(({ lessons }) => lessons)
+    .find(({ status }) => status === 'locked');
+  assert.ok(locked);
+  const rawLeak = 'RAW-MALFORMED-ARGUMENT-LEAK';
+  const malformed = fauxAssistantMessage(
+    {
+      ...fauxToolCall('emit_result', {}),
+      argumentsError: `Unexpected end of JSON input\n\nReceived arguments:\n{"value":{"title":"truncated ${rawLeak}`,
+    },
+    { stopReason: 'toolUse' },
+  );
+  let innerRetryToolResult = '';
+  let outerRetryPrompt = '';
+  faux.setResponses([
+    malformed,
+    ({ messages }: { messages: readonly { role: string; content: unknown }[] }) => {
+      const toolResult = messages.find(({ role }) => role === 'toolResult');
+      assert.ok(toolResult, 'expected inner wire-level syntax retry toolResult');
+      innerRetryToolResult = JSON.stringify(messages);
+      return malformed;
+    },
+    ({ messages }: { messages: readonly { role: string; content: unknown }[] }) => {
+      outerRetryPrompt = String(messages.find(({ role }) => role === 'user')?.content);
+      return structured(validLesson);
+    },
+  ]);
+
+  const response = await app.request(`/api/courses/${course.id}/lessons/${locked.id}/unlock`, {
+    method: 'POST',
+  });
+  assert.equal(response.status, 200);
+  assert.match(innerRetryToolResult, /emit_result arguments were malformed JSON/);
+  assert.equal(innerRetryToolResult.includes(rawLeak), false);
+  assert.equal(innerRetryToolResult.includes('argumentsError'), false);
+  assert.match(outerRetryPrompt, /emit_result arguments were malformed JSON/);
+  assert.doesNotMatch(outerRetryPrompt, /missing required field/);
+  assert.equal(outerRetryPrompt.includes(rawLeak), false);
+  assert.equal(outerRetryPrompt.includes('Received arguments'), false);
+  assert.equal(faux.state.callCount, 3);
+});

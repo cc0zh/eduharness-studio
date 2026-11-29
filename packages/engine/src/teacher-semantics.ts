@@ -24,7 +24,7 @@ export type TeacherGraphDraft = Static<typeof GraphDraftSchema>;
 
 const boardFields = {
   title: text(48, '短标题。'),
-  content: text(280, '独立可读的正文，可用紧凑的 Markdown 对比表。'),
+  content: text(500, '独立可读的正文，可用紧凑的 Markdown 对比表。'),
   formula: Type.Optional(text(140, '不带 $ 定界符的 LaTeX。')),
   highlight: Type.Optional(text(56, '逐字摘自这一分镜板书正文的短语。')),
   voiceover: Type.Optional(text(140, '随这一分镜讲的一句口语字幕，补充板书而非念稿。')),
@@ -38,14 +38,25 @@ const PanelSchema = Type.Object(
         Type.Object(
           {
             key: Type.String({ pattern: '^[a-z][a-z0-9_]{0,23}$' }),
-            ...CalcVerifyParamsSchema.properties,
+            expression: Type.String({
+              ...CalcVerifyParamsSchema.properties.expression,
+              description:
+                '纯数值常量算式（可用 + - * / ^ () 及常用数学函数，禁写变量名或引用其他 binding）；仅放有精确值的算式，无理数或四舍五入值直接用 ≈ 写。',
+            }),
+            format: Type.Optional(
+              Type.Union([Type.Literal('decimal'), Type.Literal('fraction')], {
+                description:
+                  '通常省略（有限小数输出小数，有理分数自动转最简分数）；仅需强制分数时填 "fraction"。',
+              }),
+            ),
           },
           strict,
         ),
         {
           minItems: 1,
           maxItems: 6,
-          description: '有数值推导时，为计算结果或重复使用的数声明算式；同一卡片用 {{key}} 引用。',
+          description:
+            '有精确数值推导时，用纯数字算式声明计算结果或复用数（禁写变量名或跨 binding 引用）；同一卡片用 {{key}} 引用。',
         },
       ),
     ),
@@ -62,7 +73,7 @@ const PanelSchema = Type.Object(
 const panelList = {
   minItems: 1,
   maxItems: 2,
-  description: '按教学顺序先摆情境或误区，再给对照或推导。',
+  description: '按教学顺序先摆情境或误区，再给对照或推导；不要超过列表上限。',
 };
 
 const insertKeypoint = Type.Object(
@@ -92,7 +103,7 @@ const askFields = {
 };
 
 function choices(two: boolean) {
-  return Type.Array(text(56), {
+  return Type.Array(text(80), {
     minItems: 2,
     maxItems: two ? 2 : 4,
     description: two

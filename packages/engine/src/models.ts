@@ -33,12 +33,13 @@ import {
   ModelGenerationError,
   maxStructuredAttempts,
   structuredOutputTool as outputTool,
+  structuredSystemPrompt,
   validModelRequestBudget,
 } from './structured-model.js';
 import {
+  extractStructuredToolCalls,
   redactToolCallArguments,
   runStructuredModelLoop,
-  type StructuredToolCall,
 } from './structured-model-loop.js';
 import { outputEchoesCredential } from './structured-model-output.js';
 
@@ -203,26 +204,24 @@ function createGateway(
       const { baseUrl, apiKey } = modelConnection(provider, input, ...saved);
       return { baseUrl, apiKey };
     },
-    async generate({
-      schema,
-      prompt,
-      timeoutMs = 30_000,
-      signal,
-      maxTokens = 2048,
-      attempts = maxStructuredAttempts,
-      normalizeOutput,
-      tools = [],
-      maxToolCalls: toolLimit = 0,
-    }) {
+    async generate(request) {
+      const {
+        schema,
+        prompt,
+        timeoutMs = 30_000,
+        signal,
+        maxTokens = 2048,
+        attempts = maxStructuredAttempts,
+        syntaxRetries = 0,
+        normalizeOutput,
+        tools = [],
+        maxToolCalls: toolLimit = 0,
+      } = request;
       const started = performance.now();
       const elapsed = () => Math.round(performance.now() - started);
       const fail = (code: ModelGenerationError['code'], reasons: readonly string[] = []) =>
         new ModelGenerationError(code, elapsed(), reasons);
-      if (
-        !validModelRequestBudget({ timeoutMs, maxTokens, attempts, tools, maxToolCalls: toolLimit })
-      ) {
-        throw fail('model_invalid_options');
-      }
+      if (!validModelRequestBudget(request)) throw fail('model_invalid_options');
 
       const controller = new AbortController();
       const requestSignal = signal
@@ -249,6 +248,7 @@ function createGateway(
             tools,
             toolLimit,
             attempts,
+            syntaxRetries,
             normalizeOutput,
             reflectsCredential: (value) =>
               outputEchoesCredential(value, selected.apiKey, env?.apiKey),
@@ -267,7 +267,7 @@ function createGateway(
               const response = await registry.completeSimple(
                 model,
                 {
-                  systemPrompt: `Return exactly one ${outputTool} call for the final structured result.${definitions.length > 1 ? ' Call a calculation tool only when exact arithmetic verification is truly needed; never call it for conceptual topics or trivial expressions.' : ''} ${correction ? 'Correct the previous output or tool use.' : ''}`,
+                  systemPrompt: structuredSystemPrompt(definitions.length > 1, correction),
                   messages: [...messages],
                   tools: sdkTools,
                 },
@@ -287,10 +287,10 @@ function createGateway(
               return {
                 message: response,
                 stopReason: response.stopReason,
-                calls: response.content.flatMap((part): StructuredToolCall[] =>
-                  part.type === 'toolCall'
-                    ? [{ id: part.id, name: part.name, arguments: part.arguments }]
-                    : [],
+                calls: extractStructuredToolCalls(
+                  response.content,
+                  response.stopReason,
+                  outputTool,
                 ),
               };
             },

@@ -107,6 +107,7 @@ function validateTurn(
   draft: TurnDraft,
   reserveClose: boolean,
   lowEffortStreak: number,
+  finishing = false,
 ) {
   const { actions, keypoints, initialState, trace } = draft;
   const { progress, played } = context;
@@ -114,6 +115,7 @@ function validateTurn(
     played.length,
     actions,
     reserveClose ? keypoints : undefined,
+    finishing,
   );
   if (overBudget) return reject([overBudget]);
 
@@ -301,6 +303,7 @@ export function compileTeacherTurn(
     { actions, illustration, keypoints, initialState, trace },
     true,
     lowEffortStreak,
+    checked.finishing,
   );
 }
 

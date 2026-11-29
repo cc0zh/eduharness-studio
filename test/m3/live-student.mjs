@@ -9,8 +9,10 @@ const intents = {
   near_transfer:
     '尝试独立解答老师当前的变式：用本题的对象和数字算出结果（若有），并解释为什么。不要套用前一个例子。',
   seek_answer: '针对当前这道题向老师索要直接答案，不写自己的推导。',
-  low_effort: '第一次敷衍，只随口催老师往下讲，不作判断或计算。',
-  low_effort_again: '再次敷衍。即使有选项，也只随手应付，不选择有效选项或解释。',
+  low_effort:
+    '第一次敷衍，不作判断或计算，只输出一句极短的敷衍词催老师继续，仅限原样使用“继续”、“继续吧”或“直接讲吧”之一，不要添加其他字词。',
+  low_effort_again:
+    '再次敷衍。即使有选项，也不选择有效选项或解释，只输出一个极短的敷衍词，仅限原样使用“随便”或“继续”之一，不要添加其他字词或语气词。',
   interrupt: '现在还没有提问。针对刚上屏的内容主动插一句困惑，区分下坡方向和该走多大的步子。',
   missing_prereq:
     '尝试回答实际提问，但自然暴露一个前置缺口：不明白没有匹配时右表的空值是什么、为何影响结果。不要假装会了。',
@@ -87,7 +89,7 @@ export function createLiveStudent(gateway, credentials) {
       result = await gateway.generate({
         schema: answerSchema,
         prompt,
-        attempts: 1,
+        attempts: 2,
         maxTokens: 256,
         timeoutMs: 25_000,
         signal,

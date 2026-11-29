@@ -29,6 +29,7 @@ export function teacherBeatBudgetReason(
   playedBeats: number,
   actions: readonly Action[],
   keypointsBeforeTurn?: readonly Keypoint[],
+  finishing = false,
 ) {
   if (playedBeats + actions.length > lessonBeatLimit) {
     return keypointsBeforeTurn
@@ -38,6 +39,7 @@ export function teacherBeatBudgetReason(
   if (!keypointsBeforeTurn) return undefined;
 
   // A turn can be cut after any acknowledged beat. Only a played outcome releases its reserve.
+  // Once all keypoints are resolved on a finishing turn, its recap is bounded by the 70-beat cap.
   const open = new Set(keypointsBeforeTurn.filter(isOpenKeypoint).map(({ id }) => id));
   const available = lessonBeatLimit - playedBeats - closeReserve(open.size);
   let used = 0;
@@ -50,7 +52,7 @@ export function teacherBeatBudgetReason(
     ) {
       used -= outcomeBeats;
     }
-    peak = Math.max(peak, used);
+    if (!finishing || open.size > 0) peak = Math.max(peak, used);
   }
   return peak > available
     ? `beat budget exceeded: ${available} beats available before the reserved close; trim panels, highlights or voiceover`

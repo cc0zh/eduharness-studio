@@ -3,10 +3,10 @@ export const liveModel = 'deepseek-flash';
 export const liveEndpoint = 'https://api.deepseek.com/chat/completions';
 export const livePostLimit = 114;
 export const liveSceneLimits = Object.freeze({
-  'C2-pressure': 36,
-  'C1-transfer': 30,
-  'C3-interrupt': 18,
-  'C4-prereq': 30,
+  'C2-pressure': 30,
+  'C1-transfer': 28,
+  'C3-interrupt': 28,
+  'C4-prereq': 28,
 });
 
 export function assertLivePostLimit(limit) {

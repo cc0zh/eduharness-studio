@@ -10,25 +10,24 @@ import type { TeacherTurnOutput, TurnPolicy } from './teacher-semantics.js';
 import type { TeacherCalculation } from './teacher-tools.js';
 
 const leadsWithAnswer =
-  /(?:(?:正确|最终)的?(?:答案|选项|结果)|答案|选项)\s*(?:是|为|[:=])|\b(?:the |correct |final )?answer\s*(?:is\b|[:=])/giu;
+  /(?:(?:正确|最终)的?(?:答案|选项|结果)|答案)\s*(?:是|为|[:=])|\b(?:the |correct |final )?answer\s*(?:is\b|[:=])/giu;
 const identifiesAnswer =
   /(?:是|为)\s*(?:(?:正确|最终)的?(?:答案|选项|结果)|答案)|\b(?:is|was)\s+(?:the\s+)?(?:correct\s+|final\s+)?answer\b/giu;
 const questionWord =
-  /(?:什么|哪[个一项种里些边]|多少|如何|怎样|是否|是不是)|\b(?:what|which|who|how|why|do you)\b/i;
-const startsWithQuestion = new RegExp(`^(?:${questionWord.source})`, 'i');
+  /(?:什么|谁|哪[个一项种里些边]|多少|如何|怎样|是否|是不是|还是|为什么|为何)|\b(?:what|which|who|how|why|do you)\b/i;
 const hasValue = /[\p{L}\p{N}]/u;
 
 export function revealsOpeningAnswer(text: string): boolean {
   const clauses = text
     .normalize('NFKC')
     .replace(/[*_`]/g, '')
-    .split(/[，,。.!?;]+/);
+    .split(/[，,。.!;]+|(?<=\?)/);
   for (const clause of clauses) {
-    if (/[吗么]\s*$/.test(clause)) continue;
+    if (/(?:[吗么]\s*\??|\?)\s*$/.test(clause)) continue;
     for (const match of clause.matchAll(leadsWithAnswer)) {
       const before = clause.slice(0, match.index);
       const value = clause.slice((match.index ?? 0) + match[0].length).replace(/^[\s"'「“:]+/, '');
-      if (hasValue.test(value) && !questionWord.test(before) && !startsWithQuestion.test(value))
+      if (hasValue.test(value) && !questionWord.test(before) && !questionWord.test(value))
         return true;
     }
     for (const match of clause.matchAll(identifiesAnswer)) {

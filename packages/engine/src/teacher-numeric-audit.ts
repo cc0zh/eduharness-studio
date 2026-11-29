@@ -5,7 +5,14 @@ import type { TeacherCalculation } from './teacher-tools.js';
 
 type Field = readonly [path: string, text: string | undefined];
 type NumberResult = Extract<CalcVerifyResult, { ok: true }>;
-type Claim = { path: string; label?: string; value: string; observed: boolean };
+type Claim = {
+  path: string;
+  label?: string;
+  value: string;
+  term: string;
+  result: NumberResult;
+  observed: boolean;
+};
 function expressionKey(expression: string) {
   let key = expression.replace(/\s+/g, '').replaceAll('**', '^');
   while (key.startsWith('(') && key.endsWith(')')) {
@@ -20,17 +27,43 @@ function expressionKey(expression: string) {
   return key;
 }
 const short = (text: string) => (text.length <= 48 ? text : `${text.slice(0, 47)}…`);
-const literal = /^(?:[+-])?\d*(?:\.(\d*))?(?:e([+-]?\d+))?$/i;
+const literal = /^[+-]?(?:\d+(?:\.(\d*))?|\.(\d+))(?:e([+-]?\d+))?$/i;
+const percentLiteral = /^[+-]?(?:\d+(?:\.(\d*))?|\.(\d+))(?:e([+-]?\d+))?\/100$/i;
+
+function isNonTerminatingRational(result: NumberResult) {
+  if (result.approximate) return false;
+  const slash = result.text.indexOf('/');
+  if (slash < 0) return false;
+  let denominator = BigInt(result.text.slice(slash + 1));
+  while (denominator % 2n === 0n) denominator /= 2n;
+  while (denominator % 5n === 0n) denominator /= 5n;
+  return denominator !== 1n;
+}
+
+function literalRounding(term: string, allowInteger: boolean) {
+  const key = expressionKey(term);
+  const pct = percentLiteral.exec(key);
+  if (pct) return 0.5 * 10 ** (Number(pct[3] ?? 0) - (pct[1] ?? pct[2] ?? '').length - 2);
+  const match = literal.exec(key);
+  const fracDigits = (match?.[1] ?? match?.[2] ?? '').length;
+  if (!match || (!allowInteger && !fracDigits)) return 0;
+  return 0.5 * 10 ** (Number(match[3] ?? 0) - fracDigits);
+}
 
 function disagree(a: NumberResult, b: NumberResult, left: string, right: string) {
-  if (!a.approximate && !b.approximate) return a.text !== b.text;
-  // Approximate evaluations are not exact proofs. Accept rounding at the shown literal's precision.
-  const rounding = (term: string) => {
-    const match = literal.exec(expressionKey(term));
-    return match ? 0.5 * 10 ** (Number(match[2] ?? 0) - (match[1]?.length ?? 0)) : 0;
-  };
   const slack = Math.max(Math.abs(a.value), Math.abs(b.value)) * 1e-14;
-  return Math.abs(a.value - b.value) > rounding(left) + rounding(right) + slack;
+  if (!a.approximate && !b.approximate) {
+    if (a.text === b.text) return false;
+    const aNonTerm = isNonTerminatingRational(a);
+    const bNonTerm = isNonTerminatingRational(b);
+    if (aNonTerm === bNonTerm) return true;
+    const tolerance = aNonTerm ? literalRounding(right, false) : literalRounding(left, false);
+    return tolerance === 0 || Math.abs(a.value - b.value) > tolerance + slack;
+  }
+  // Approximate evaluations are not exact proofs. Accept rounding at the shown literal's precision.
+  return (
+    Math.abs(a.value - b.value) > literalRounding(left, true) + literalRounding(right, true) + slack
+  );
 }
 
 const signed = `[+-]?${decimal.source}`;
@@ -121,9 +154,9 @@ export function auditTeacherNumbers(
             }
           }
         }
-        const first = numbers[0]?.value;
+        const primary = numbers.find(({ value }) => isNonTerminatingRational(value)) ?? numbers[0];
         if (
-          first &&
+          primary &&
           !conflict &&
           numbers.every(({ value }) => !value.approximate) &&
           (numbers.length >= 2 || (terms.length === 1 && values[0].ok))
@@ -131,8 +164,10 @@ export function auditTeacherNumbers(
           claims.push({
             path,
             label,
-            value: first.text,
-            observed: numbers.some(({ observed }) => observed?.text === first.text),
+            value: primary.value.text,
+            term: primary.term,
+            result: primary.value,
+            observed: numbers.some(({ observed }) => observed?.text === primary.value.text),
           });
         }
         const sum = terms[0];
@@ -168,7 +203,9 @@ export function auditTeacherNumbers(
         if (first && formulas.every(({ value }) => value === first.value))
           candidates.push(...formulas);
       }
-      const conflicts = candidates.filter(({ value }) => value !== claim.value);
+      const conflicts = candidates.filter((other) =>
+        disagree(claim.result, other.result, claim.term, other.term),
+      );
       const expected = conflicts.find(({ observed }) => observed) ?? conflicts[0];
       if (expected) {
         reasons.add(

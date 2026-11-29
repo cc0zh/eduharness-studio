@@ -136,6 +136,18 @@ test('first low effort must be binary; consecutive low effort or explicit skip c
   assert.equal(second.progress.lowEffortStreak, 2);
   assert.equal(second.trace.unverified, 'pairs');
   assert.equal(second.trace.unverifiedStepId, second.actions[1].step_id);
+  const secondCasual = compileTeacherTurn(
+    {
+      ...low,
+      played: [...low.played, ...first.actions],
+      input: { kind: 'answer', ask_step_id: ask.step_id, text: '随便吧。' },
+      progress: first.progress,
+    },
+    scene('low_effort'),
+  );
+  assert.ok(secondCasual.ok);
+  assert.equal(secondCasual.progress.lowEffortStreak, 2);
+  assert.equal(secondCasual.trace.unverified, 'pairs');
   assert.deepEqual(
     projectKeypointProgress(low.keypoints, second.actions).keypoints.map(({ status }) => status),
     ['unverified', 'active'],
@@ -196,10 +208,29 @@ test('opening distinguishes an answer question from a reversed explicit answer a
     '你认为答案是什么？',
     '哪个选项是正确答案？',
     'What do you think the answer is?',
+    '最终结果：谁的治愈率更高？',
+    '正确答案是甲还是乙？',
+    '正确答案是甲还是乙',
+    '谁是正确答案？',
+    '最终结果：总体真的更高？',
+    '选项：甲 / 乙',
   ]) {
     assert.ok(compileTeacherTurn(openingContext, { ...input, next_ask: { prompt } }).ok, prompt);
+    assert.ok(
+      compileTeacherTurn(openingContext, {
+        ...input,
+        panels: [{ ...input.panels[0], content: prompt }],
+      }).ok,
+      prompt,
+    );
   }
-  for (const text of ['B 是正确答案。', '第二项为正确的答案。', 'B is the correct answer.']) {
+  for (const text of [
+    'B 是正确答案。',
+    '第二项为正确的答案。',
+    'B is the correct answer.',
+    '正确答案是 12，你同意吗？',
+    '正确选项：B',
+  ]) {
     reject(
       openingContext,
       { ...input, panels: [{ ...input.panels[0], voiceover: text }] },
