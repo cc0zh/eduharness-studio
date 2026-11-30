@@ -48,16 +48,14 @@ const lesson = {
     sources: [{ id: 'model-knowledge', title: '统计学习基础', snippet: '误差与样本变化。' }],
   },
   opening: {
-    diagnosis: { status: 'opening', summary: '先辨认观测。', strategy: '从一个样本开始。' },
-    panels: [
-      {
-        title: '一次测量',
-        content: '看一次测量，先不急着下结论。',
-        highlight: '一次测量',
-        voiceover: '同一个量反复测量，读数会完全相同吗？',
-      },
-    ],
-    next_ask: { prompt: '多测几次会看到什么？' },
+    stage: 'i_do',
+    say: ['同一个量反复测量，读数会完全相同吗？'],
+    board: {
+      title: '一次测量',
+      content: '看一次测量，先不急着下结论。',
+      highlight: '一次测量',
+    },
+    ask: '多测几次会看到什么？',
   },
 };
 
@@ -177,9 +175,9 @@ test('live course generation stores dynamic lessons and coalesces a concurrent l
     ['board', 'highlight', 'speak', 'ask'],
   );
   assert.equal(mark.card_id, board.card_id);
-  assert.equal(mark.target_text, lesson.opening.panels[0].highlight);
-  assert.equal(caption.text, lesson.opening.panels[0].voiceover);
-  assert.equal(ask.prompt, lesson.opening.next_ask.prompt);
+  assert.equal(mark.target_text, lesson.opening.board.highlight);
+  assert.equal(caption.text, lesson.opening.say[0]);
+  assert.equal(ask.prompt, lesson.opening.ask);
 
   const started = await app.request(`/api/courses/${blueprint.id}/lessons/${first.id}/sessions`, {
     method: 'POST',

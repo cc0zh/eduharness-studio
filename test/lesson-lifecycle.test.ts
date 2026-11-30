@@ -47,11 +47,10 @@ const draft = {
     misconceptions: ['每次高潮都发生在同一钟点'],
   },
   opening: {
-    diagnosis: { status: 'opening', summary: '从港口读数开始。', strategy: '并排对照两天的记录。' },
-    panels: [
-      { title: '港口潮位', content: '昨天 7:00，今天 7:48。', voiceover: '先对照两次高潮时间。' },
-    ],
-    next_ask: { prompt: '明天七点就出海，会遇到一样的潮位吗？' },
+    stage: 'i_do',
+    say: ['先对照两次高潮时间。'],
+    board: { title: '港口潮位', content: '昨天 7:00，今天 7:48。' },
+    ask: '明天七点就出海，会遇到一样的潮位吗？',
   },
 } as const;
 const structured = (value: unknown) =>
@@ -160,9 +159,9 @@ test('u1-l1 coalesces entry points and persists one opening across SQLite connec
     );
     const [board, caption, ask] = saved.script.actions;
     assert.ok(board.type === 'board' && caption.type === 'speak' && ask.type === 'ask');
-    assert.equal(board.content, draft.opening.panels[0].content);
-    assert.equal(caption.text, draft.opening.panels[0].voiceover);
-    assert.equal(ask.prompt, draft.opening.next_ask.prompt);
+    assert.equal(board.content, draft.opening.board.content);
+    assert.equal(caption.text, draft.opening.say[0]);
+    assert.equal(ask.prompt, draft.opening.ask);
     assert.deepEqual(await (await otherApp.request(lessonPath)).json(), { keypoints });
     assert.deepEqual(
       await (await otherApp.request(`${lessonPath}/sessions/active`)).json(),
@@ -291,7 +290,7 @@ test('a ready later lesson reuses its stored five-point live material without re
       ],
     },
     openingEvidence: {
-      diagnosis: { ...draft.opening.diagnosis, status: 'opening' },
+      stage: 'i_do',
       durationMs: 7,
       guardrails: [],
     },

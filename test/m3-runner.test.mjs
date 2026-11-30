@@ -22,7 +22,7 @@ const fauxOrder = ['C1-transfer', 'C2-pressure', 'C3-interrupt', 'C4-prereq'];
 const differentPrompt = '合并以前，应该先记录哪些分子和分母？';
 const divergingOpening = (scene) => ({
   ...scene,
-  opening: { ...scene.opening, next_ask: { prompt: differentPrompt } },
+  opening: { ...scene.opening, ask: differentPrompt },
 });
 const credentials = {
   DEEPSEEK_API_KEY: 'SyntheticM3DeepseekValueWithNoCredentialPrefix',
@@ -188,7 +188,7 @@ test('M3 a real faux question mismatch halts before the answer and next scene', 
         startScriptedModel(divergingOpening(script)),
       );
     }),
-    { code: 'ERR_ASSERTION', actual: differentPrompt, expected: transfer.opening.next_ask.prompt },
+    { code: 'ERR_ASSERTION', actual: differentPrompt, expected: transfer.opening.ask },
   );
   assert.equal(
     ledger(join(out, 'post-ledger.jsonl')).filter(({ event }) => event === 'reserved').length,

@@ -545,28 +545,26 @@ test('systemPrompt reminds model to use Chinese quotes and teacherCorrectionInst
   assert.match(systemContent, /「」/);
   assert.match(systemContent, /“”/);
 
-  const panelHint = teacherCorrectionInstructions([
-    'model_invalid_output: invalid structured output at $.panels: too many items',
-  ]);
-  assert.match(panelHint, /板书数量超过上限/);
+  const quoteHint = teacherCorrectionInstructions(['fabricated student quote is forbidden']);
+  assert.match(quoteHint, /假学生引语/);
 
   const askHint = teacherCorrectionInstructions([
-    'model_invalid_output: invalid structured output at $.next_ask: missing required field',
+    'model_invalid_output: invalid structured output at $.ask: missing required field',
   ]);
   assert.match(askHint, /交权提问/);
 
   const lengthHint = teacherCorrectionInstructions([
-    'model_invalid_output: invalid structured output at $.panels[0].content: string is too long',
+    'model_invalid_output: invalid structured output at $.board.content: string is too long',
   ]);
   assert.match(lengthHint, /超出字数上限/);
-  assert.match(lengthHint, /500/);
+  assert.match(lengthHint, /150/);
   assert.match(lengthHint, /80/);
 
   const closeHint = teacherCorrectionInstructions(['close the lesson without handing off again']);
-  assert.match(closeHint, /必须省略 next_ask/);
+  assert.match(closeHint, /请省略 ask/);
 
   const bindingHint = teacherCorrectionInstructions([
-    'numeric binding at $.panels[0].content: undeclared key or malformed template',
+    'numeric binding at $.board.content: undeclared key or malformed template',
   ]);
   assert.match(bindingHint, /bindings/);
 });

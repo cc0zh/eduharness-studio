@@ -1,7 +1,7 @@
 import { Value } from '@sinclair/typebox/value';
 import { type CopperplateDiagramSpec, CopperplateDiagramSpecSchema } from './graph-ir.js';
 import { containsCredential } from './model-configuration.js';
-import type { Action, LessonRef } from './protocol.js';
+import type { Action, LessonRef, TeachingStage } from './protocol.js';
 import type { LessonRecord } from './session-protocol.js';
 
 export type DialogueEvent =
@@ -20,6 +20,7 @@ export interface PublicDialogueTurn {
   actionKinds: string[];
   evidenceStepIds: number[];
   interrupted?: boolean;
+  stage?: TeachingStage;
 }
 
 export interface PlayedDialogue {
@@ -196,7 +197,17 @@ function projectEventsWithMap(events: readonly DialogueEvent[]): {
     const actionKinds: string[] = [];
     const evidenceStepIds: number[] = [];
     let hasSummary = false;
+    let stage: TeachingStage | undefined;
     for (const action of event.actions) {
+      if (
+        (action.type === 'board' ||
+          action.type === 'graph' ||
+          action.type === 'speak' ||
+          action.type === 'ask') &&
+        action.stage
+      ) {
+        stage = action.stage;
+      }
       const summary = summarizeAction(action);
       if (summary) {
         hasSummary = true;
@@ -223,6 +234,7 @@ function projectEventsWithMap(events: readonly DialogueEvent[]): {
       text: parts.join('\n'),
       actionKinds,
       evidenceStepIds,
+      ...(stage ? { stage } : {}),
     });
     eventTurnNumbers.push(turnNumber);
   }
@@ -297,6 +309,7 @@ export interface EvidenceMessage {
   readonly role: PublicDialogueTurn['role'];
   readonly turn: number;
   readonly text: string;
+  readonly stage?: TeachingStage;
 }
 
 type ProjectionErrorCode =
@@ -378,10 +391,12 @@ export function projectEvidenceMessages({
   let opening = `课程主题：${topic.trim()}\n课节：${lesson.title.trim()}\n入课目标：${lesson.summary.trim()}`;
   if (basisObjective?.trim()) opening += `\n轻调研目标：${basisObjective.trim()}`;
   const { turns } = projectPlayedDialogue(acknowledged, records);
-  const dialogue = turns.map(({ role, text, interrupted }) => ({
-    role,
-    text: interrupted ? `[含插话]\n${text}` : text,
-  }));
+  const dialogue: { role: PublicDialogueTurn['role']; text: string; stage?: TeachingStage }[] =
+    turns.map(({ role, text, interrupted, stage }) => ({
+      role,
+      text: interrupted ? `[含插话]\n${text}` : text,
+      ...(stage ? { stage } : {}),
+    }));
   // The server accepts an interruption at cursor 0. Keep that real input distinct
   // from the goal, but in the same learner message until a teacher action plays.
   const first = dialogue[0];
@@ -391,15 +406,25 @@ export function projectEvidenceMessages({
   }
   dialogue.unshift({ role: 'learner', text: opening });
   if (dialogue.length < 3) throw new JudgeProjectionError('insufficient_dialogue');
-  return dialogue.map(({ role, text }, index) => {
+
+  // Propagate macro stage onto learner turns only when the session carries stage metadata:
+  // each learner turn inherits the stage of the teacher turn that responds to it (or the preceding
+  // teacher turn if the learner speaks last), keeping i_do and we_do/you_do tracks cleanly aligned
+  // for eduharness-ts --ruler e2-dual-track-v1 while preserving legacy stageless sessions untouched.
+  const hasStageMetadata = dialogue.some(({ stage }) => stage !== undefined);
+  return dialogue.map(({ role, text, stage }, index) => {
     if (role !== (index % 2 ? 'teacher' : 'learner') || !text.trim())
       throw new JudgeProjectionError('invalid_dialogue_order');
     assertJudgeTextSafe(text, knownCredentials);
+    const resolvedStage = hasStageMetadata
+      ? (stage ?? dialogue[index + 1]?.stage ?? dialogue[index - 1]?.stage)
+      : undefined;
     return {
       id: `m${index + 1}`,
       role,
       turn: Math.ceil(index / 2),
       text,
+      ...(resolvedStage ? { stage: resolvedStage } : {}),
     };
   });
 }

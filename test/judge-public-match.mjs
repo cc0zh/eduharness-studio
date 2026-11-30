@@ -15,7 +15,9 @@ export function assertPublicMatch(transcript, { dialogue, last_played_step_id })
     ),
   );
   for (const [index, message] of transcript.entries()) {
-    assert.deepEqual(Object.keys(message).sort(), ['id', 'role', 'text', 'turn']);
+    const expectedKeys =
+      'stage' in message ? ['id', 'role', 'stage', 'text', 'turn'] : ['id', 'role', 'text', 'turn'];
+    assert.deepEqual(Object.keys(message).sort(), expectedKeys);
     assert.equal(message.turn, Math.ceil(index / 2));
     assert.equal(message.role, index % 2 ? 'teacher' : 'learner');
   }

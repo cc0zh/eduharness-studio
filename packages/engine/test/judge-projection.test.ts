@@ -304,3 +304,70 @@ test('fails closed on recognizable credential text and unreportable code units, 
   rejects({ topic: 'contains\uD800unpaired' }, 'invalid_evidence_text');
   assert.ok(projectEvidenceMessages({ ...input, topic: '积木 🧱' })[0].text.includes('🧱'));
 });
+
+test('passes macro stage (i_do / we_do / you_do) through to EvidenceMessage for e2-dual-track-v1 while keeping legacy sessions stageless', () => {
+  const stagedActions: Action[] = [
+    {
+      type: 'board',
+      step_id: 1,
+      column: 1,
+      card_id: 'b1',
+      stage: 'i_do',
+      content: '示例：4 块积木分成 2 对。',
+    },
+    { type: 'speak', step_id: 2, stage: 'i_do', text: '先看这个小例子，4 块正好两两配对。' },
+    {
+      type: 'ask',
+      step_id: 3,
+      card_id: 'a1',
+      mode: 'open',
+      stage: 'i_do',
+      prompt: '换成 5 块会怎样？',
+    },
+    { type: 'speak', step_id: 4, stage: 'we_do', text: '对，多出一块。那 7 块呢？' },
+    {
+      type: 'ask',
+      step_id: 5,
+      card_id: 'a2',
+      mode: 'open',
+      stage: 'we_do',
+      prompt: '7 块能分成几对？',
+    },
+    { type: 'speak', step_id: 6, stage: 'you_do', text: '现在换个条件考考你。' },
+    {
+      type: 'ask',
+      step_id: 7,
+      card_id: 'a3',
+      mode: 'open',
+      stage: 'you_do',
+      prompt: '两个奇数相加会是奇数还是偶数？',
+    },
+  ];
+  const stagedRecords: LessonRecord[] = [
+    { kind: 'answer', generation: 1, ask_step_id: 3, text: '会多出一块。' },
+    { kind: 'answer', generation: 1, ask_step_id: 5, text: '三对剩一块。' },
+    { kind: 'answer', generation: 1, ask_step_id: 7, text: '偶数，因为多出来的两块凑成一对。' },
+  ];
+  const transcript = projectEvidenceMessages({
+    topic: '奇偶性',
+    lesson: { title: '两两配对', summary: '理解奇数与偶数。' },
+    played: stagedActions,
+    records: stagedRecords,
+    lastPlayedStepId: 7,
+  });
+  assert.deepEqual(
+    transcript.map(({ id, role, stage }) => [id, role, stage]),
+    [
+      ['m1', 'learner', 'i_do'],
+      ['m2', 'teacher', 'i_do'],
+      ['m3', 'learner', 'we_do'],
+      ['m4', 'teacher', 'we_do'],
+      ['m5', 'learner', 'you_do'],
+      ['m6', 'teacher', 'you_do'],
+      ['m7', 'learner', 'you_do'],
+    ],
+  );
+  // Legacy stageless sessions omit stage completely.
+  const legacy = projectEvidenceMessages(input);
+  assert.ok(legacy.every((msg) => !('stage' in msg)));
+});

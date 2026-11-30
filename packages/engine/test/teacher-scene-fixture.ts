@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createFauxModelGateway, fauxAssistantMessage, fauxToolCall } from '../src/models.js';
-import type { Action } from '../src/protocol.js';
+import type { Action, TeachingStage } from '../src/protocol.js';
 import type { TeacherTurnContext, TeacherTurnOutput } from '../src/teacher.js';
 
 export const openingContext: TeacherTurnContext = {
@@ -17,20 +17,16 @@ export const openingContext: TeacherTurnContext = {
   seed: 'scene-test',
 };
 
-export function scene(
-  status: TeacherTurnOutput['diagnosis']['status'] = 'opening',
-): TeacherTurnOutput {
+export function scene(stage: TeachingStage = 'i_do'): TeacherTurnOutput {
   return {
-    diagnosis: { status, summary: '观察配对', strategy: '换例子推断' },
-    panels: [
-      {
-        title: '积木',
-        content: '让积木两两站在一起。',
-        highlight: '两两',
-        voiceover: '想象桌面上有五块积木。',
-      },
-    ],
-    next_ask: { prompt: '桌上会有什么？', options: ['恰好成对', '剩下一个'] },
+    stage,
+    say: ['想象桌面上有五块积木，我们先试着两两配对。'],
+    board: {
+      title: '积木',
+      content: '让积木两两站在一起。',
+      highlight: '两两',
+    },
+    ask: '桌上会有什么？',
   };
 }
 
@@ -38,10 +34,12 @@ export const transferAsk: Action = {
   type: 'ask',
   mode: 'open',
   checkpoint: 'verify',
+  stage: 'you_do',
   step_id: 10,
   card_id: 'prior-question',
   prompt: '换成七块如何配对？',
 };
+
 export const verifiedContext: TeacherTurnContext = {
   ...openingContext,
   state: 'handoff',
@@ -49,15 +47,17 @@ export const verifiedContext: TeacherTurnContext = {
   input: { kind: 'answer', ask_step_id: 10, text: '三对，剩一块。' },
   progress: { ...openingContext.progress, highWater: 10 },
 };
+
 export const answeredContext: TeacherTurnContext = {
   ...verifiedContext,
-  played: [{ ...transferAsk, checkpoint: undefined }],
+  played: [{ ...transferAsk, stage: 'we_do', checkpoint: undefined }],
 };
 
 export const masteredScene: TeacherTurnOutput = {
-  ...scene('mastered'),
-  resolution: { text: '三对后确实剩一块。', conclusion: ' 两两配对后\n仍有剩余的数是奇数。 ' },
-  next_ask: { prompt: '两堆拼在一起会怎样？' },
+  stage: 'you_do',
+  say: ['你抓得很准，三对之后确实剩一块。', '现在换个场景看看两堆拼在一起会怎样。'],
+  verified_keypoint: { conclusion: ' 两两配对后\n仍有剩余的数是奇数。 ' },
+  ask: '两堆拼在一起会怎样？',
 };
 
 export const fauxNativeCall = (name: string, args: Parameters<typeof fauxToolCall>[1]) =>

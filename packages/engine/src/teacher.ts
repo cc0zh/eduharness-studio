@@ -14,20 +14,24 @@ import {
 import type { TeacherTurnContext, TeacherTurnTrace } from './teacher-protocol.js';
 import { normalizeTeacherTurn, teacherTurnPolicy } from './teacher-semantics.js';
 
-export { compileTeacherTurn } from './teacher-compiler.js';
+export { compileTeacherTurn, hasFabricatedStudentQuote } from './teacher-compiler.js';
 export { teacherGraphSpan } from './teacher-graph.js';
 export type { TeacherTool } from './teacher-prompt.js';
 export {
   effortSignal,
+  isStuckOrLowEffort,
   type TeacherInput,
   type TeacherProgress,
+  type TeacherSilentDrops,
   type TeacherTurnContext,
 } from './teacher-protocol.js';
 export {
+  maxLessonTurns,
+  type TeacherBoardDraft,
+  type TeacherGraphDraft,
   type TeacherTurnOutput,
   TeacherTurnOutputSchema,
   type TurnPolicy,
-  teacherBeatBudgetReason,
   teacherTurnPolicy,
 } from './teacher-semantics.js';
 
@@ -62,7 +66,7 @@ export function createTeacherPlanner(
       trace,
       spans,
     });
-    if (policy.phase === 'budget-close') {
+    if (policy.mode === 'turn-limit-close') {
       const checked = compileTeacherTurn(context);
       if (checked.ok) return accepted(checked);
       guardrails.push({ attempt: 1, reasons: checked.reasons });
@@ -72,10 +76,7 @@ export function createTeacherPlanner(
 
     for (let attempt = 1; attempt <= maxTeacherAttempts; attempt++) {
       const previousReasons = guardrails.at(-1)?.reasons ?? [];
-      const attemptTools = captured.forAttempt(
-        previousReasons,
-        policy.phase !== 'first-low-effort' && policy.phase !== 'unverified',
-      );
+      const attemptTools = captured.forAttempt(previousReasons, true);
       const priorToolDurationMs = captured.durationMs;
       const modelSpan = (durationMs: number) =>
         spans.push({
@@ -121,11 +122,7 @@ export function createTeacherPlanner(
         guardrails.push({ attempt, reasons: checked.reasons });
         continue;
       }
-      const { actions, graph } = await materializeTeacherGraph(
-        checked,
-        graphOptions,
-        policy.phase === 'opening',
-      );
+      const { actions, graph } = await materializeTeacherGraph(checked, graphOptions);
       if (graph) spans.push(teacherGraphSpan(anchor.generation, graph));
       return accepted(checked, actions);
     }

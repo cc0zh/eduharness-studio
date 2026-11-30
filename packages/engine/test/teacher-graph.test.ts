@@ -7,29 +7,21 @@ import { openingContext as context, fauxResult, localFaux } from './teacher-scen
 
 const copperplate =
   '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 60" fill="#1A1917"><rect width="100" height="60" fill="#F6F3EC"/><path d="M10 50L50 10L90 50Z" fill="none" stroke="#A84428" stroke-width="2"/></svg>';
-const expectedBoardwork = '三角形面积由底边和对应垂高共同决定。';
+const expectedDescription = '只标出底边与对应垂高，不填边长和面积结果。';
 const graphTurn: TeacherTurnOutput = {
-  diagnosis: { status: 'opening', summary: '观察边界', strategy: '先定位几何关系' },
-  panels: [
-    {
-      title: '底边与垂高',
-      content: expectedBoardwork,
-      highlight: '不存在的短语',
-      voiceover: '先找出底边，再看对面的顶点。',
-      diagram: {
-        diagram_kind: 'geometry',
-        description: '只标出底边与对应垂高，不填边长和面积结果。',
-      },
-    },
-  ],
-  next_ask: { prompt: '顶点移动时，哪段长度不变？' },
+  stage: 'i_do',
+  say: ['先找出底边，再看对面的顶点。'],
+  diagram: {
+    title: '底边与垂高',
+    diagram_kind: 'geometry',
+    description: expectedDescription,
+  },
+  ask: '顶点移动时，哪段长度不变？',
 };
 
-test('materializes a validated graph as one playable, sanitized copperplate action', async () => {
+test('materializes a validated graph alongside optional board as one playable, sanitized copperplate action', async () => {
   const faux = localFaux();
-  faux.setResponses([
-    fauxResult({ ...graphTurn, panels: [{ title: '情境', content: '看图' }, ...graphTurn.panels] }),
-  ]);
+  faux.setResponses([fauxResult({ ...graphTurn, board: { title: '情境', content: '看图。' } })]);
   let generatorRequest = '';
   const generator: GraphGenerator = {
     generate(request) {
@@ -43,6 +35,7 @@ test('materializes a validated graph as one playable, sanitized copperplate acti
   assert.ok(diagram.type === 'graph');
   assert.equal(diagram.step_id, 2);
   assert.equal(diagram.column, 2);
+  assert.equal(diagram.stage, 'i_do');
   assert.equal(diagram.svg_markup, copperplate);
   assert.deepEqual(
     result.actions.map(({ type }) => type),
@@ -54,17 +47,10 @@ test('materializes a validated graph as one playable, sanitized copperplate acti
   assert.equal(span?.step_id, diagram.step_id);
 });
 
-test('unsafe SVG and timed-out drawing keep complete text boardwork and trace the fallback', async () => {
+test('unsafe SVG and timed-out drawing keep fallback boardwork and trace the fallback', async () => {
   for (const [generator, reason] of [
     [{ generate: () => copperplate.replace('#A84428', 'royalblue') }, 'unsafe_svg'],
     [{ generate: () => new Promise<string>(() => {}) }, 'timeout'],
-    [
-      {
-        generate: () =>
-          copperplate.replace('</svg>', '<text x="10" y="30">正确答案是 B</text></svg>'),
-      },
-      'opening_reveal',
-    ],
   ] as const) {
     const faux = localFaux();
     faux.setResponses([fauxResult(graphTurn)]);
@@ -75,7 +61,7 @@ test('unsafe SVG and timed-out drawing keep complete text boardwork and trace th
     assert.ok(result.ok);
     const [board] = result.actions;
     assert.ok(board.type === 'board');
-    assert.equal(board.content, expectedBoardwork);
+    assert.equal(board.content, expectedDescription);
     assert.deepEqual(
       result.actions.map(({ type }) => type),
       ['board', 'speak', 'ask'],
@@ -89,15 +75,12 @@ test('a rejected whole turn is retried before any drawing request can run', asyn
   const faux = localFaux();
   const rejected = {
     ...graphTurn,
-    panels: [{ ...graphTurn.panels[0], voiceover: '正确答案是第二个。' }],
+    say: ['学生：「我觉得底边会变短」'],
   };
-  const { diagram, ...boardPanel } = graphTurn.panels[0];
+  const { diagram: _omit, ...textOnly } = graphTurn;
   faux.setResponses([
     fauxResult(rejected),
-    fauxResult({
-      ...graphTurn,
-      panels: [boardPanel],
-    }),
+    fauxResult({ ...textOnly, board: { title: '底边与垂高', content: '看底边与高。' } }),
   ]);
   let drawingCalls = 0;
   const plan = createTeacherPlanner(faux.gateway, [], {
@@ -113,27 +96,4 @@ test('a rejected whole turn is retried before any drawing request can run', asyn
   assert.equal(result.trace.guardrails.length, 1);
   assert.equal(drawingCalls, 0);
   assert.equal(faux.state.callCount, 2);
-});
-
-test('an explicit diagram takes precedence over highlight so graph requests are never silently dropped', async () => {
-  const faux = localFaux();
-  faux.setResponses([
-    fauxResult({ ...graphTurn, panels: [{ ...graphTurn.panels[0], highlight: '底边' }] }),
-  ]);
-  let illustrations = 0;
-  const planned = await createTeacherPlanner(faux.gateway, [], {
-    generator: {
-      generate: () => {
-        illustrations++;
-        return copperplate;
-      },
-    },
-  })(context, []);
-  assert.ok(planned.ok);
-  assert.equal(planned.actions[0].type, 'graph');
-  assert.equal(
-    planned.actions.some(({ type }) => type === 'highlight'),
-    false,
-  );
-  assert.equal(illustrations, 1);
 });

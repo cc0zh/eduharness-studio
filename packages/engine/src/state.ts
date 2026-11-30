@@ -1,4 +1,84 @@
-import type { Action } from './protocol.js';
+import type { Action, TeachingStage } from './protocol.js';
+
+export const teachingStages = ['i_do', 'we_do', 'you_do'] as const;
+export type { TeachingStage };
+
+export interface StageProgress {
+  stage: TeachingStage;
+  turnsInStage: number;
+  totalTurns: number;
+  stageHistory: TeachingStage[];
+}
+
+function actionStage(action: Action): TeachingStage | undefined {
+  if (
+    action.type === 'board' ||
+    action.type === 'graph' ||
+    action.type === 'speak' ||
+    action.type === 'ask'
+  ) {
+    return action.stage;
+  }
+  return undefined;
+}
+
+/**
+ * Pure event reduction for macro 3-stage progress from acknowledged played actions.
+ * Groups actions into teacher turns (delimited by `ask` handoffs or trailing played beats)
+ * and computes the current stage and consecutive turns spent in that stage.
+ */
+export function reduceTeachingStage(played: readonly Action[]): StageProgress {
+  if (played.length === 0) {
+    return { stage: 'i_do', turnsInStage: 0, totalTurns: 0, stageHistory: [] };
+  }
+
+  const stageHistory: TeachingStage[] = [];
+  let segmentStage: TeachingStage | undefined;
+  let segmentHasContent = false;
+
+  const flush = () => {
+    if (!segmentHasContent) return;
+    const resolved: TeachingStage =
+      segmentStage ?? stageHistory.at(-1) ?? (stageHistory.length === 0 ? 'i_do' : 'we_do');
+    stageHistory.push(resolved);
+    segmentStage = undefined;
+    segmentHasContent = false;
+  };
+
+  for (const action of played) {
+    const tagged = actionStage(action);
+    if (tagged) segmentStage = tagged;
+    if (
+      action.type === 'board' ||
+      action.type === 'graph' ||
+      action.type === 'speak' ||
+      action.type === 'ask'
+    ) {
+      segmentHasContent = true;
+    }
+    if (action.type === 'ask') {
+      flush();
+    }
+  }
+  flush();
+
+  if (stageHistory.length === 0) {
+    return { stage: 'i_do', turnsInStage: 0, totalTurns: 0, stageHistory: [] };
+  }
+
+  const current = stageHistory.at(-1) ?? 'i_do';
+  let turnsInStage = 0;
+  for (let i = stageHistory.length - 1; i >= 0; i--) {
+    if (stageHistory[i] !== current) break;
+    turnsInStage++;
+  }
+  return {
+    stage: current,
+    turnsInStage,
+    totalTurns: stageHistory.length,
+    stageHistory,
+  };
+}
 
 export type TeachingState = 'intake' | 'diagnose' | 'scaffold' | 'handoff' | 'verify' | 'completed';
 
@@ -36,7 +116,7 @@ export function stateAfterBeat(
     return state === 'verify' ? (final ? 'completed' : 'diagnose') : undefined;
   }
   if (action.type === 'keypoint_unverified') {
-    return state === 'scaffold' ? (final ? 'completed' : 'diagnose') : undefined;
+    return state === 'scaffold' ? (final ? 'completed' : 'scaffold') : undefined;
   }
   if (final) return undefined;
   if (action.type === 'speak' && action.checkpoint === 'verify') {

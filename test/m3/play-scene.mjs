@@ -101,7 +101,9 @@ async function interrupt({ page, tracePath, activePath, input, cut }) {
   const before = await read(page, tracePath);
   const queued = before.queued.map(({ step_id }) => step_id);
   assert.ok(step > 0 && queued.length > 0 && queued.every((id) => id > step));
-  assert.ok(before.queued.some(({ type }) => type === 'board'));
+  assert.ok(
+    before.queued.some(({ type }) => type === 'speak' || type === 'board' || type === 'ask'),
+  );
   assert.equal(await page.getByRole('heading', { name: cut.unplayed, exact: true }).count(), 0);
   await page.getByRole('textbox', { name: '打断插话' }).fill(input);
   const submit = () => button(page, '插话').click();
@@ -129,10 +131,9 @@ async function interrupt({ page, tracePath, activePath, input, cut }) {
 function assertTurn(snapshot, trace, turn) {
   const latest = trace.teacherTurns.at(-1);
   assert.equal(latest.outcome, 'accepted');
-  assert.equal(latest.diagnosis.status, turn.output.diagnosis.status);
+  assert.equal(latest.stage, turn.output.stage);
   const expectation = turn.expect ?? {};
   const askBeat = snapshot.playedActions.at(-1);
-  assert.equal(askBeat.checkpoint, expectation.checkpoint);
   if (expectation.options) assert.equal(askBeat.options?.length, expectation.options);
   for (const [key, status] of [
     ['active', 'active'],
@@ -158,7 +159,7 @@ function assertTurn(snapshot, trace, turn) {
         type === 'keypoint_complete' && keypoint_id === expectation.complete,
     );
     assert.equal(beats[complete - 1]?.checkpoint, 'verify');
-    assert.equal(beats[complete].summary, turn.output.resolution.conclusion);
+    assert.equal(beats[complete].summary, turn.output.verified_keypoint.conclusion);
   }
   if (expectation.unverified) {
     assert.equal(latest.unverified, expectation.unverified);
@@ -183,7 +184,7 @@ async function playFauxLesson({ page, activePath, tracePath, shot }, scene) {
   let snapshot;
   let cut;
   const checkpoints = [];
-  if (!scene.cut) snapshot = await handoff(page, activePath, scene.opening.next_ask.prompt);
+  if (!scene.cut) snapshot = await handoff(page, activePath, scene.opening.ask);
   for (const [index, turn] of scene.turns.entries()) {
     if (turn.kind === 'interrupt') {
       ({ snapshot, cut } = await interrupt({
@@ -197,7 +198,7 @@ async function playFauxLesson({ page, activePath, tracePath, shot }, scene) {
       await page.getByRole('textbox', { name: '写下你的回答' }).fill(turn.input);
       await button(page, '提交回答').click();
       await page.locator(ask).waitFor({ state: 'hidden' });
-      snapshot = await handoff(page, activePath, turn.output.next_ask.prompt);
+      snapshot = await handoff(page, activePath, turn.output.ask);
     }
     assert.equal(snapshot.records.filter(({ text }) => text === turn.input).length, 1);
     const trace = await read(page, tracePath);
@@ -212,7 +213,7 @@ async function playFauxLesson({ page, activePath, tracePath, shot }, scene) {
     if (scene.rejectedOpening && index === 0) {
       assert.ok(
         trace.teacherTurns[0].guardrails.some(({ reasons }) =>
-          reasons.some((reason) => reason.includes('reveals the answer')),
+          reasons.some((reason) => reason.includes('fabricated student quote')),
         ),
       );
       assert.ok(

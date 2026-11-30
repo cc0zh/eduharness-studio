@@ -49,16 +49,15 @@ function draft() {
       },
     ],
     opening: {
-      ...scene(),
-      panels: [
-        { title: '筛查结果', content: '先分清患病与阳性。', voiceover: '假阳性也会进入阳性组。' },
-      ],
-      next_ask: { prompt: '阳性者中有多少真正患病？' },
+      ...scene('i_do'),
+      say: ['假阳性也会进入阳性组，我们先用一个小例子看清它们的关系。'],
+      board: { title: '筛查结果', content: '先分清患病与阳性。' },
+      ask: '阳性者中有多少真正患病？',
     },
   };
 }
 
-test('lazy lesson retries a revealing opening before materializing or unlocking it', async () => {
+test('lazy lesson retries a fabricated student quote in opening before materializing or unlocking it', async () => {
   const faux = localFaux();
   const valid = draft();
   faux.setResponses([
@@ -66,14 +65,14 @@ test('lazy lesson retries a revealing opening before materializing or unlocking 
       ...valid,
       opening: {
         ...valid.opening,
-        panels: [{ ...valid.opening.panels[0], voiceover: '正确答案是 B。' }],
+        say: ['学生：「我觉得肯定是 99%」，我们来算一下。'],
       },
     }),
     (request) => {
       assert.deepEqual(offeredToolNames(request.messages), ['emit_result']);
       const prompt = String(request.messages.find(({ role }) => role === 'user')?.content);
-      assert.match(prompt, /the scene explicitly reveals the answer in the opening/);
-      assert.doesNotMatch(prompt, /正确答案是 B/);
+      assert.match(prompt, /fabricated student quote is forbidden/);
+      assert.doesNotMatch(prompt, /我觉得肯定是 99%/);
       return fauxResult(valid);
     },
   ]);
@@ -84,13 +83,14 @@ test('lazy lesson retries a revealing opening before materializing or unlocking 
   assert.equal(faux.state.callCount, 2);
   assert.match(
     result.material.openingEvidence?.guardrails[0]?.reasons.join(' ') ?? '',
-    /reveals the answer/,
+    /fabricated student quote/,
   );
+  assert.equal(result.material.openingEvidence?.stage, 'i_do');
   assert.equal(result.material.script.actions.at(-1)?.type, 'ask');
   assert.equal(result.material.script.actions[0].type, 'board');
 });
 
-test('lazy opening uses the same pruned scene contract on the first request and correction', async () => {
+test('lazy opening uses the pruned opening contract on the first request and correction', async () => {
   const faux = localFaux();
   const invalid = draft();
   const secretValue = 'faux-course-output-secret';
@@ -103,13 +103,13 @@ test('lazy opening uses the same pruned scene contract on the first request and 
         authorization: secretValue,
         opening: {
           ...invalid.opening,
+          choices: ['高', '低'],
           insert_keypoint: {
             id: 'prerequisite',
             title: '认出阳性',
             objective: '识别阳性的样本。',
             depth: 'intuition',
           },
-          next_ask: { ...invalid.opening.next_ask, transfer: true },
         },
       });
     },
@@ -121,7 +121,7 @@ test('lazy opening uses the same pruned scene contract on the first request and 
         opening: {
           ...good.opening,
           unused: 'discard me',
-          panels: [{ ...good.opening.panels[0], formula: '  ' }],
+          board: { ...good.opening.board, formula: '  ' },
         },
       });
     },
@@ -132,22 +132,16 @@ test('lazy opening uses the same pruned scene contract on the first request and 
   )({ course, lesson, previousKeypoints: [] });
   for (const prompt of prompts) {
     assert.match(prompt, /ONLY top-level keys keypoints/);
-    assert.match(prompt, /panels：1–2 项列表/);
+    assert.match(prompt, /say：1–4 项列表/);
     const contract = prompt.split('\n上次提交')[0];
-    assert.doesNotMatch(
-      contract,
-      /insert_keypoint|resolution|transfer|keypoint_complete|checkpoint/,
-    );
+    assert.doesNotMatch(contract, /insert_keypoint|verified_keypoint|keypoint_complete|checkpoint/);
     assert.equal(prompt.includes(secretValue), false);
     assert.doesNotMatch(prompt, /authorization/);
   }
   assert.doesNotMatch(prompts[0], /违约原因/);
+  assert.match(prompts[1], /\$\.opening\.choices: unexpected field/);
   assert.match(prompts[1], /\$\.opening\.insert_keypoint: unexpected field/);
-  assert.match(prompts[1], /\$\.opening\.next_ask\.transfer: unexpected field/);
   assert.match(prompts[1], /\[sensitive-field\]/);
-  const reasons = material.openingEvidence?.guardrails[0]?.reasons.join(' ') ?? '';
-  assert.match(reasons, /opening.insert_keypoint: unexpected field/);
-  assert.match(reasons, /opening.next_ask.transfer: unexpected field/);
   assert.ok(validateLessonMaterial(material));
   assert.equal(faux.state.callCount, 2);
 });
@@ -164,13 +158,12 @@ test('lazy opening grants exactly one calculator call per numeric correction and
       ...input,
       opening: {
         ...input.opening,
-        panels: [{ title: '筛查结果', content, formula, ...(bindings ? { bindings } : {}) }],
+        board: { title: '筛查结果', content, formula, ...(bindings ? { bindings } : {}) },
       },
     });
   const initialCalc = fauxNativeCall('calc_verify', { expression: '1 + 2' });
-  const first = 'numeric arithmetic at $.opening.panels[0].content: calc_verify gives 3, not 4';
-  const second =
-    'numeric arithmetic at $.opening.panels[0].formula: calc_verify gives 125, not 126';
+  const first = 'numeric arithmetic at $.opening.board.content: calc_verify gives 3, not 4';
+  const second = 'numeric arithmetic at $.opening.board.formula: calc_verify gives 125, not 126';
   setResponses([
     initialCalc,
     initialCalc,
@@ -217,13 +210,14 @@ test('lazy opening grants exactly one calculator call per numeric correction and
 test('stored opening failures remain valid bounded X-Ray evidence', async () => {
   const faux = localFaux();
   const output = draft();
-  const panels = Array.from({ length: 4 }, () => ({
-    title: '标题'.repeat(25),
-    content: '板书'.repeat(141),
-    voiceover: '字幕'.repeat(90),
-  }));
   faux.setResponses([
-    fauxResult({ ...output, opening: { ...output.opening, panels } }),
+    fauxResult({
+      ...output,
+      opening: {
+        ...output.opening,
+        board: { title: '筛查结果', content: '板书'.repeat(100) },
+      },
+    }),
     fauxResult(output),
   ]);
   const { material } = await createCourseLessonPlanner(
@@ -232,7 +226,7 @@ test('stored opening failures remain valid bounded X-Ray evidence', async () => 
   )({ course, lesson, previousKeypoints: [] });
   const reasons = material.openingEvidence?.guardrails[0]?.reasons ?? [];
   assert.ok(reasons.length > 0 && reasons.length <= 20);
-  assert.match(reasons.join(' '), /panels: too many items/);
+  assert.match(reasons.join(' '), /board\.content: string is too long/);
   assert.ok(validateLessonMaterial(material));
   assert.equal(faux.state.callCount, 2);
 });

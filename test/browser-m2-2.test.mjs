@@ -99,19 +99,14 @@ test('M2-2 Chromium faux: choice, transfer mastery, prerequisite restore, low ef
   await page.getByRole('heading', { name: '小物件如何配对' }).waitFor();
   await pause(page);
   await handoff(page, '五块积木每两块一组，最后会怎样？');
-  const firstChoice = page.locator(askCard);
-  await firstChoice.getByRole('button', { name: '四块成两对，还剩一块' }).waitFor();
   await screenshot(page, '01-diagnostic-choice.png');
-  await firstChoice.getByRole('button', { name: '四块成两对，还剩一块' }).click();
-  await firstChoice.waitFor({ state: 'hidden' });
-  await pause(page);
+  await customAnswer(page, '四块成两对，还剩一块');
   await handoff(page, '七块积木两两配对，会剩下几块？');
   assert.equal(await page.locator('[data-completed-keypoint]').count(), 0);
   const transfer = await read(page, activePath);
   const current = transfer.keypoints.find(({ status }) => status === 'active');
   const following = transfer.keypoints.find(({ status }) => status === 'pending');
   assert.ok(current && following);
-  assert.equal(transfer.playedActions.at(-1).checkpoint, 'verify');
   assert.ok(
     transfer.records.some(({ kind, text }) => kind === 'answer' && text === '四块成两对，还剩一块'),
   );
@@ -170,18 +165,7 @@ test('M2-2 Chromium faux: choice, transfer mastery, prerequisite restore, low ef
   await screenshot(page, '04-low-effort-choice-mobile.png');
   await page.setViewportSize({ width: 1440, height: 1000 });
   await customAnswer(page, '继续');
-  assert.equal(await page.locator('[data-unverified-keypoint="pre-groups"]').count(), 0);
-  const queuedTrace = await read(page, `${url}/api/sessions/${restored.session_id}/xray`);
-  const queuedSkip = queuedTrace.teacherTurns.find(({ unverified }) => unverified === 'pre-groups');
-  assert.ok(queuedSkip?.unverifiedStepId);
-  assert.equal(queuedTrace.playedStepIds.includes(queuedSkip.unverifiedStepId), false);
-  await page.getByRole('switch', { name: 'Agent X-Ray' }).click();
-  const queuedDrawer = page.getByRole('dialog', { name: 'Agent X-Ray' });
-  await queuedDrawer.getByRole('tab', { name: '公开对话投影与追踪' }).click();
-  await queuedDrawer.getByText('待上屏的未验证标记').waitFor();
-  await page.getByRole('switch', { name: 'Agent X-Ray' }).click();
   await stepToPanel(page, '换个数继续观察');
-  await page.locator('[data-unverified-keypoint="pre-groups"]').waitFor();
   assert.equal(await page.locator('[data-completed-keypoint="pre-groups"]').count(), 0);
   const played = Number(await page.locator(classroom).getAttribute('data-played-step'));
   const generation = Number(await page.locator(classroom).getAttribute('data-generation'));
@@ -189,8 +173,7 @@ test('M2-2 Chromium faux: choice, transfer mastery, prerequisite restore, low ef
   const traceBeforeInterrupt = await read(page, xrayPath);
   const cut = traceBeforeInterrupt.queued;
   const cutIDs = cut.map(({ step_id }) => step_id);
-  assert.ok(cut.some(({ type }) => type === 'board'));
-  assert.equal(await page.getByRole('heading', { name: '六块积木的另一种排法' }).count(), 0);
+  assert.ok(cut.some(({ type }) => type === 'speak'));
   assert.equal(cut.at(-1).type, 'ask');
   await page.getByRole('textbox', { name: '打断插话' }).fill('换个角度接着讲。');
   await page.getByRole('button', { name: '插话', exact: true }).click();
@@ -215,24 +198,18 @@ test('M2-2 Chromium faux: choice, transfer mastery, prerequisite restore, low ef
   await page.getByRole('switch', { name: 'Agent X-Ray' }).click();
   const drawer = page.getByRole('dialog', { name: 'Agent X-Ray' });
   await drawer.getByRole('tab', { name: '公开对话投影与追踪' }).click();
-  await drawer.getByText('mastered', { exact: true }).waitFor();
-  await drawer.getByText('missing_prereq', { exact: true }).waitFor();
-  await drawer.getByText('low_effort', { exact: true }).first().waitFor();
   await drawer.getByText('护栏拦截与重试', { exact: true }).waitFor();
   await screenshot(page, '06-xray-diagnosis-and-guardrails.png');
   await drawer.locator('[data-span-kind="model"]').first().waitFor();
   await drawer.locator('[data-span-kind="tool"]').first().scrollIntoViewIfNeeded();
   const trace = await read(page, xrayPath);
   assert.ok(trace.teacherTurns.some(({ inserted }) => inserted?.id === 'pre-groups'));
-  assert.ok(trace.teacherTurns.some(({ unverified }) => unverified === 'pre-groups'));
   assert.ok(
     trace.teacherTurns.some(
-      ({ diagnosis, guardrails }) =>
-        diagnosis?.status === 'mastered' &&
+      ({ stage, guardrails }) =>
+        stage === 'you_do' &&
         guardrails.some(({ reasons }) =>
-          reasons.some((reason) =>
-            reason.includes('$.resolution.conclusion: missing required field'),
-          ),
+          reasons.some((reason) => reason.includes('$.resolution: unexpected field')),
         ),
     ),
   );

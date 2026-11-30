@@ -233,12 +233,19 @@ export function createSessionStore(
       if (!created.ok) throw new Error('Failed to create session');
       const session = store.appendEvents(id, created.events);
       if (openingEvidence) {
-        const { diagnosis, durationMs, guardrails, graph, tools } = openingEvidence;
+        const { diagnosis, stage, durationMs, guardrails, graph, tools } = openingEvidence;
         const anchor = { generation: session.generation, step_id: 0 };
         store.appendDiagnostics(
           id,
           diagnosticEvents({
-            trace: { ...anchor, trigger: 'opening', diagnosis, guardrails, outcome: 'accepted' },
+            trace: {
+              ...anchor,
+              trigger: 'opening',
+              ...(stage ? { stage } : {}),
+              ...(diagnosis ? { diagnosis } : {}),
+              guardrails,
+              outcome: 'accepted',
+            },
             spans: [
               ...(tools ?? []).map((tool) => ({ ...anchor, ...tool, kind: 'tool' as const })),
               { ...anchor, kind: 'model', name: 'lesson_opening', durationMs },

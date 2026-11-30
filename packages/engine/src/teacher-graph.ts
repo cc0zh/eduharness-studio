@@ -13,7 +13,7 @@ import type { Action } from './protocol.js';
 import type { LessonTraceSpan } from './session-protocol.js';
 import { sanitizeSvg } from './static-svg.js';
 import type { ModelGateway } from './structured-model.js';
-import { type CompiledTeacherTurn, revealsOpeningAnswer } from './teacher-compiler.js';
+import type { CompiledTeacherTurn } from './teacher-compiler.js';
 
 const copperplatePaletteSet: ReadonlySet<string> = new Set(Object.values(COPPERPLATE_PALETTE));
 
@@ -77,10 +77,10 @@ export const TeacherGraphEvidenceSchema = Type.Object(
   strict,
 );
 type TeacherGraphEvidence = Static<typeof TeacherGraphEvidenceSchema>;
+
 export async function materializeTeacherGraph(
   checked: CompiledTeacherTurn,
   options: GraphGenerationOptions,
-  opening: boolean,
 ): Promise<{ actions: Action[]; graph?: TeacherGraphEvidence }> {
   const { actions, illustration } = checked;
   if (!illustration) return { actions };
@@ -110,13 +110,8 @@ export async function materializeTeacherGraph(
   const step_id = board.step_id;
   if (drawing.status === 'fallback')
     return { actions, graph: { step_id, durationMs, result: drawing } };
-  if (opening && revealsOpeningAnswer(drawing.svgMarkup.replace(/<[^>]*>/g, ' '))) {
-    return {
-      actions,
-      graph: { step_id, durationMs, result: { status: 'fallback', reason: 'opening_reveal' } },
-    };
-  }
-  // Same card, placement and step as the validated board; no new transitions or beats.
+
+  // Same card, placement, stage and step as the validated board; no new transitions or beats.
   const { content, ...card } = board;
   const graph: Action = {
     ...card,

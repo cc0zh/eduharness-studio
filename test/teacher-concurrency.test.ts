@@ -109,16 +109,14 @@ test('an in-flight cross-worker interruption keeps the previous SSE stream idle'
       began?.();
       await held;
       return fixture.structured({
-        diagnosis: { status: 'clarifying', summary: '换个例子。', strategy: '保持未完成。' },
-        panels: [
-          {
-            title: '换一组',
-            content: '先把积木每两块放成一组。',
-            highlight: '两块',
-            voiceover: '再看一组积木。',
-          },
-        ],
-        next_ask: { prompt: '七块会剩下几块？' },
+        stage: 'we_do',
+        say: ['再看一组积木。'],
+        board: {
+          title: '换一组',
+          content: '先把积木每两块放成一组。',
+          highlight: '两块',
+        },
+        ask: '七块会剩下几块？',
       });
     },
   ]);

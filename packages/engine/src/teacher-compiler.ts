@@ -21,74 +21,47 @@ import type { TeacherCalculation } from './teacher-prompt.js';
 import {
   normalizeReply,
   oneLine,
+  type TeacherSilentDrops,
   type TeacherTurnContext,
   type TeacherTurnTrace,
   teacherAnswerEvidence,
 } from './teacher-protocol.js';
 import {
   isOpenKeypoint,
-  minTeachingTurnBeats,
   type TeacherGraphDraft,
-  type TeacherPacing,
   type TurnPolicy,
-  teacherBeatBudgetReason,
   teacherTurnPolicy,
 } from './teacher-semantics.js';
 
 // ---------------------------------------------------------------------------
-// Pedagogical Guardrails
+// 4 Thin Hard Redlines (No stage_rejected, no revealsOpeningAnswer, no 70-beat cap)
+// 1. Credentials / sensitive fields
+// 2. Lesson max turn ceiling (turn-limit-close)
+// 3. Board numeric bindings + calc_verify audit
+// 4. No fabricated student quotes ("学生：「…」")
 // ---------------------------------------------------------------------------
 
-const leadsWithAnswer =
-  /(?:(?:正确|最终)的?(?:答案|选项|结果)|答案)\s*(?:是|为|[:=])|\b(?:the |correct |final )?answer\s*(?:is\b|[:=])/giu;
-const identifiesAnswer =
-  /(?:是|为)\s*(?:(?:正确|最终)的?(?:答案|选项|结果)|答案)|\b(?:is|was)\s+(?:the\s+)?(?:correct\s+|final\s+)?answer\b/giu;
-const questionWord =
-  /(?:什么|谁|哪[个一项种里些边]|多少|如何|怎样|是否|是不是|还是|为什么|为何)|\b(?:what|which|who|how|why|do you)\b/i;
-const hasValue = /[\p{L}\p{N}]/u;
+const fabricatedStudentQuotePattern =
+  /(?:(?:学生|同学|学习者)\s*[:：]\s*[「“"『']|(?:^|\n)\s*(?:学生|同学|学习者)\s*[:：])/u;
 
-export function revealsOpeningAnswer(text: string): boolean {
-  const clauses = text
-    .normalize('NFKC')
-    .replace(/[*_`]/g, '')
-    .split(/[，,。.!;]+|(?<=\?)/);
-  for (const clause of clauses) {
-    if (/(?:[吗么]\s*\??|\?)\s*$/.test(clause)) continue;
-    for (const match of clause.matchAll(leadsWithAnswer)) {
-      const before = clause.slice(0, match.index);
-      const value = clause.slice((match.index ?? 0) + match[0].length).replace(/^[\s"'「“:]+/, '');
-      if (hasValue.test(value) && !questionWord.test(before) && !questionWord.test(value))
-        return true;
-    }
-    for (const match of clause.matchAll(identifiesAnswer)) {
-      const value = clause.slice(0, match.index);
-      if (hasValue.test(value) && !questionWord.test(value)) return true;
-    }
-  }
-  return false;
+export function hasFabricatedStudentQuote(text: string): boolean {
+  return fabricatedStudentQuotePattern.test(text);
 }
 
-function revealsOpening(scene: ResolvedTeacherTurn): boolean {
-  const { panels, next_ask: ask } = scene;
-  return [
-    ...panels.flatMap(
-      ({ title, content, formula, highlight, voiceover, quoted_error, diagram }) => [
-        title,
-        content,
-        formula,
-        highlight,
-        voiceover,
-        quoted_error,
-        diagram?.description,
-      ],
-    ),
-    ask?.prompt,
-    ask?.hint,
-    ...(ask?.options ?? []),
-  ].some((text) => text !== undefined && revealsOpeningAnswer(text));
+function sceneHasFabricatedStudentQuote(scene: ResolvedTeacherTurn): boolean {
+  const texts = [
+    ...scene.say,
+    scene.board?.title,
+    scene.board?.content,
+    scene.diagram?.title,
+    scene.diagram?.description,
+    scene.ask,
+    scene.hint,
+    ...(scene.choices ?? []),
+  ];
+  return texts.some((value) => value !== undefined && hasFabricatedStudentQuote(value));
 }
 
-// These are pedagogical checks, not repairs to syntax or to an emitted action queue.
 function guardTeacherTurn(
   context: TeacherTurnContext,
   scene: ResolvedTeacherTurn,
@@ -98,72 +71,86 @@ function guardTeacherTurn(
   const { keypoints, currentIndex } = projectKeypointProgress(context.keypoints, context.played);
   const current = keypoints[currentIndex];
   const following = keypoints[currentIndex + 1];
-  const { diagnosis, resolution, panels, insert_keypoint: inserted, next_ask: ask } = scene;
-  const closing = policy.phase === 'closing';
-  const mastered = diagnosis.status === 'mastered';
-  const unverified = policy.phase === 'unverified';
-  const finishing = closing || ((mastered || unverified) && !following);
+  const evidence = teacherAnswerEvidence(context);
+  const inserted = scene.insert_keypoint;
   const reasons: string[] = [];
 
-  if (!closing && current?.status !== 'active') reasons.push('no active keypoint remains');
-  if (context.input.kind === 'answer' && !teacherAnswerEvidence(context).ask) {
+  if (context.input.kind === 'answer' && !evidence.ask) {
     reasons.push('answer must match the acknowledged, pending ask');
   }
-  if (mastered !== Boolean(resolution)) {
-    reasons.push('a passed check and its resolution must be submitted together');
+
+  // Hard redline #4: forbid fabricated student quotes
+  if (sceneHasFabricatedStudentQuote(scene)) {
+    reasons.push('fabricated student quote is forbidden');
   }
-  if (
-    inserted &&
-    (diagnosis.status !== 'missing_prereq' || keypoints.some(({ id }) => id === inserted.id))
-  ) {
-    reasons.push('a prerequisite must have a new ID and a missing-prerequisite diagnosis');
+
+  // Choice gate: regular turns & you_do never allow choices; only we_do when stuck/low-effort
+  if (scene.choices) {
+    if (!policy.allowChoices || scene.stage !== 'we_do') {
+      reasons.push('choices are only allowed in we_do when the learner is stuck or low-effort');
+    } else if (new Set(scene.choices.map(normalizeReply)).size !== scene.choices.length) {
+      reasons.push('choice labels must be distinct');
+    }
   }
-  if (panels.filter(({ diagram }) => diagram).length > 1) {
-    reasons.push('only one illustration may be requested in a scene');
+
+  // Closing vs handoff consistency
+  const closing = Boolean(scene.done);
+  if (closing && scene.ask) {
+    reasons.push('close the lesson without handing off again');
   }
-  if (finishing === Boolean(ask)) {
-    reasons.push(
-      finishing ? 'close the lesson without handing off again' : 'hand off with one question',
-    );
+  if (!closing && !scene.ask) {
+    reasons.push('hand off with one question');
   }
-  if (ask?.options && new Set(ask.options.map(normalizeReply)).size !== ask.options.length) {
-    reasons.push('choice labels must be distinct');
+
+  // Optional prerequisite insertion (no harsh transfer/diagnosis mutex)
+  if (inserted) {
+    if (current?.status !== 'active') {
+      reasons.push('cannot insert a prerequisite when no active keypoint remains');
+    } else if (keypoints.some(({ id }) => id === inserted.id)) {
+      reasons.push('a prerequisite must have a new ID');
+    }
   }
-  if (
-    ask?.transfer &&
-    (inserted ||
-      context.played.some(
-        (action) =>
-          action.type === 'ask' && normalizeReply(action.prompt) === normalizeReply(ask.prompt),
-      ))
-  ) {
-    reasons.push('transfer requires a new question for the same active point');
-  }
-  if (policy.phase === 'opening' && revealsOpening(scene)) {
-    reasons.push('the scene explicitly reveals the answer in the opening');
-  }
+
+  // Hard redline #3: numeric arithmetic & consistency audit
   reasons.push(...auditTeacherNumbers(scene, calculations));
+
   if (reasons.length) return { ok: false as const, reasons };
+
+  // Honest internal metadata: only write verified keypoint when in you_do with substantive answer evidence.
+  const canVerify =
+    Boolean(scene.verified_keypoint) &&
+    scene.stage === 'you_do' &&
+    evidence.substantive &&
+    current?.status === 'active' &&
+    !inserted;
+
+  const silentDrops: TeacherSilentDrops = {};
+  if (scene.verified_keypoint && !canVerify) {
+    silentDrops.unverifiedKeypoint = 1;
+  }
 
   const trace: Pick<
     TeacherTurnTrace,
-    'diagnosis' | 'inserted' | 'unverified' | 'unverifiedStepId'
-  > = { diagnosis };
-  if (inserted) {
+    'stage' | 'inserted' | 'unverified' | 'unverifiedStepId' | 'silentDrops'
+  > = { stage: scene.stage };
+
+  if (inserted && current) {
     keypoints[currentIndex] = { ...current, status: 'pending' };
     keypoints.splice(currentIndex, 0, { ...inserted, status: 'active' });
     trace.inserted = { id: inserted.id, title: inserted.title, before: current.id };
   }
+
   return {
     ok: true as const,
     keypoints,
     current,
     following,
     trace,
-    finishing,
-    unverified,
-    changedPoint: Boolean(inserted || (following && (mastered || unverified))),
-    teachingPoint: inserted ?? ((mastered || unverified) && following ? following : current),
+    silentDrops,
+    canVerify,
+    closing,
+    changedPoint: Boolean(inserted || (following && canVerify)),
+    teachingPoint: inserted ?? (canVerify && following ? following : current),
   };
 }
 
@@ -236,7 +223,7 @@ function scheduleBeats(context: TeacherTurnContext) {
 
 type TurnTrace = Pick<
   TeacherTurnTrace,
-  'diagnosis' | 'inserted' | 'unverified' | 'unverifiedStepId'
+  'stage' | 'inserted' | 'unverified' | 'unverifiedStepId' | 'silentDrops'
 >;
 type Illustration = { index: number; request: TeacherGraphDraft & { title: string } };
 type TurnDraft = {
@@ -247,22 +234,9 @@ type TurnDraft = {
   illustration?: Illustration;
 };
 
-function validateTurn(
-  context: TeacherTurnContext,
-  draft: TurnDraft,
-  reserveClose: boolean,
-  lowEffortStreak: number,
-  finishing = false,
-) {
+function validateTurn(context: TeacherTurnContext, draft: TurnDraft, lowEffortStreak: number) {
   const { actions, keypoints, initialState, trace } = draft;
   const { progress, played } = context;
-  const overBudget = teacherBeatBudgetReason(
-    played.length,
-    actions,
-    reserveClose ? keypoints : undefined,
-    finishing,
-  );
-  if (overBudget) return reject([overBudget]);
 
   const script = { keypoints, actions: [...played, ...actions] };
   const highWater = actions.at(-1)?.step_id;
@@ -287,56 +261,35 @@ function validateTurn(
       highWater,
       insertedCount: progress.insertedCount + Number(Boolean(trace.inserted)),
       lowEffortStreak,
+      turnCount: (progress.turnCount ?? 0) + 1,
     },
   };
 }
 
-/** Deterministic terminal turn; only acknowledged point outcomes survive an interruption. */
-function compileTeacherBudgetClose(context: TeacherTurnContext, pacing: TeacherPacing) {
+/** Deterministic terminal turn when maxLessonTurns is reached; no "未验证" broadcast to student. */
+function compileTurnLimitClose(context: TeacherTurnContext, policy: TurnPolicy) {
   if (context.input.kind === 'answer' && !teacherAnswerEvidence(context).ask) {
     return reject(['answer must match the acknowledged, pending ask']);
   }
   const { keypoints } = projectKeypointProgress(context.keypoints, context.played);
-  const initialState = context.state === 'scaffold' ? 'scaffold' : 'diagnose';
-  let scaffolded = initialState === 'scaffold';
-  // Reusing the first cue frees one beat. Don't let that undo the close when cut after its outcome.
-  let needsCue = !scaffolded || pacing.teachingBeats + 1 >= minTeachingTurnBeats;
-  const { actions, allocate, emit } = scheduleBeats(context);
-  const trace: TurnTrace = {
-    diagnosis: {
-      status: 'clarifying',
-      summary: '本课拍数预算已用到收尾。',
-      strategy: '仅保留已验证结果，简短回顾。',
-    },
-  };
-  for (const point of keypoints.filter(isOpenKeypoint)) {
-    if (needsCue)
-      emit({ type: 'speak', text: `「${oneLine(point.title).slice(0, 48)}」先记为未验证。` });
+  const { actions, emit } = scheduleBeats(context);
+  const stage = policy.stageProgress.stage;
+  const trace: TurnTrace = { stage };
+
+  emit({
+    type: 'speak',
+    stage,
+    text: '这节课我们聊得差不多了，先把今天确认过的核心思路留在这里，随时可以回来接着练。',
+  });
+
+  const open = keypoints.filter(isOpenKeypoint);
+  for (const point of open) {
     const step = emit({ type: 'keypoint_unverified', keypoint_id: point.id });
     trace.unverified ??= point.id;
     trace.unverifiedStepId ??= step;
-    scaffolded = false;
-    needsCue = true;
   }
 
-  let { column } = boardPlacement(context.played);
-  if (!scaffolded || column >= 2) {
-    emit({ type: 'new_page', page_id: allocate('page'), title: '课堂回顾' });
-    column = 0;
-  }
-  const verified = keypoints.filter(({ status }) => status === 'completed').length;
-  const unverified = keypoints.length - verified;
-  const nextReview = keypoints.find(({ status }) => status !== 'completed');
-  emit({
-    type: 'board',
-    column: column + 1,
-    card_id: allocate('panel'),
-    title: '课堂回顾',
-    content: nextReview
-      ? `已验证 ${verified} 个要点；另有 ${unverified} 个未验证，不算过关。可从「${oneLine(nextReview.title).slice(0, 48)}」再练一道题。`
-      : `已验证 ${verified} 个要点。保留已确认的结论，这节课先到这里。`,
-  });
-  return validateTurn(context, { actions, keypoints, initialState, trace }, false, 0);
+  return validateTurn(context, { actions, keypoints, initialState: 'diagnose', trace }, 0);
 }
 
 /** Compile normalized teaching semantics without IO, clock reads or random state. */
@@ -345,9 +298,12 @@ export function compileTeacherTurn(
   draft?: unknown,
   calculations: readonly TeacherCalculation[] = [],
 ) {
+  // Hard redline #1: credentials / sensitive fields
   if (hasSensitiveFields(draft)) return reject([sensitiveOutputReason]);
   const policy = teacherTurnPolicy(context);
-  if (policy.phase === 'budget-close') return compileTeacherBudgetClose(context, policy.pacing);
+  // Hard redline #2: lesson max turn ceiling
+  if (policy.mode === 'turn-limit-close') return compileTurnLimitClose(context, policy);
+
   const { schema } = policy;
   if (!Value.Check(schema, draft)) return reject(schemaReasons(schema, draft));
   const bound = bindTeacherNumbers(draft);
@@ -357,105 +313,146 @@ export function compileTeacherTurn(
   if (!checked.ok) return checked;
 
   const { played } = context;
-  const { current, keypoints, teachingPoint, trace } = checked;
+  const { current, keypoints, teachingPoint, trace, silentDrops, canVerify, closing } = checked;
   const schedule = scheduleBeats(context);
   const { actions, allocate, emit } = schedule;
   const { column: playedColumn, resolvedOnPage } = boardPlacement(played);
   let column = playedColumn;
-  // The recap starts a new section, so even one bare panel can enter scaffold before closing.
-  const recap = checked.finishing && !checked.unverified;
-  let turnPage = recap || checked.changedPoint || resolvedOnPage;
+  let turnPage = closing || checked.changedPoint || resolvedOnPage;
   let illustration: Illustration | undefined;
-  const markUnverified = () => {
-    trace.unverified = current.id;
-    trace.unverifiedStepId = emit({ type: 'keypoint_unverified', keypoint_id: current.id });
-  };
+  const stage = scene.stage;
 
-  if (scene.resolution) {
-    emit({ type: 'speak', checkpoint: 'verify', text: scene.resolution.text });
-    emit({
-      type: 'keypoint_complete',
-      keypoint_id: current.id,
-      summary: oneLine(scene.resolution.conclusion),
-    });
-  } else if (checked.unverified) {
-    emit({ type: 'speak', text: '这个要点先记为未验证，不算过关。' });
-    if (!checked.finishing) markUnverified();
-  }
-
-  for (const panel of scene.panels) {
+  const ensureBoardSpace = () => {
     if (turnPage || column >= 2) {
       emit({
         type: 'new_page',
         page_id: allocate('page'),
-        title: recap ? '课堂回顾' : teachingPoint.title,
+        title: closing ? '课堂回顾' : (teachingPoint?.title ?? '白板笔记'),
       });
       column = 0;
       turnPage = false;
     }
+  };
+
+  // Determine remaining open keypoints if closing
+  const remainingOpen = closing
+    ? keypoints.filter(
+        (point) => isOpenKeypoint(point) && !(canVerify && current && point.id === current.id),
+      )
+    : [];
+
+  let sayStart = 0;
+  let initialState: TeachingState = 'diagnose';
+
+  if (canVerify && current && scene.verified_keypoint) {
+    initialState = 'handoff';
+    const mergeClosingSay = closing && !scene.board && !scene.diagram && remainingOpen.length === 0;
+    const verifyText = mergeClosingSay ? scene.say.join('\n') : scene.say[0];
+    sayStart = mergeClosingSay ? scene.say.length : 1;
+    emit({ type: 'speak', checkpoint: 'verify', stage, text: verifyText });
+    emit({
+      type: 'keypoint_complete',
+      keypoint_id: current.id,
+      summary: oneLine(scene.verified_keypoint.conclusion),
+    });
+  }
+
+  if (scene.board) {
+    ensureBoardSpace();
     const card_id = allocate('panel');
-    const hasDiagram = Boolean(panel.diagram && !panel.quoted_error);
-    // An explicit diagram takes precedence over a text highlight so graph requests are never silently dropped.
     const mark =
-      !hasDiagram && panel.highlight && panel.content.includes(panel.highlight)
-        ? panel.highlight
+      scene.board.highlight && scene.board.content.includes(scene.board.highlight)
+        ? scene.board.highlight
         : undefined;
-    if (hasDiagram && panel.diagram) {
-      illustration = { index: actions.length, request: { ...panel.diagram, title: panel.title } };
+    if (scene.board.highlight && !mark) {
+      silentDrops.highlight = (silentDrops.highlight ?? 0) + 1;
     }
-    const boardContent = [
-      panel.content,
-      panel.quoted_error ? `**学生错算 / 反例（仅作对照）**\n\n${panel.quoted_error}` : undefined,
-    ]
-      .filter(Boolean)
-      .join('\n\n');
     emit({
       type: 'board',
       column: ++column,
       card_id,
-      title: panel.title,
-      content: boardContent,
-      depth: teachingPoint.depth,
-      ...(panel.formula === undefined ? {} : { formula: panel.formula }),
+      title: scene.board.title,
+      content: scene.board.content,
+      depth: teachingPoint?.depth ?? 'intuition',
+      stage,
+      ...(scene.board.formula === undefined ? {} : { formula: scene.board.formula }),
     });
     if (mark) {
       emit({ type: 'highlight', card_id, target_text: mark, style: 'highlight' });
     }
-    if (panel.voiceover) emit({ type: 'speak', text: panel.voiceover });
   }
 
-  if (checked.unverified && checked.finishing) markUnverified();
-  if (scene.next_ask) {
-    const { prompt, hint, options, transfer } = scene.next_ask;
+  if (scene.diagram) {
+    ensureBoardSpace();
+    const card_id = allocate('panel');
+    const title = scene.diagram.title ?? scene.board?.title ?? teachingPoint?.title ?? '示意图';
+    illustration = { index: actions.length, request: { ...scene.diagram, title } };
+    emit({
+      type: 'board',
+      column: ++column,
+      card_id,
+      title,
+      content: scene.diagram.description,
+      depth: teachingPoint?.depth ?? 'intuition',
+      stage,
+    });
+  }
+
+  for (let i = sayStart; i < scene.say.length; i++) {
+    emit({ type: 'speak', stage, text: scene.say[i] });
+  }
+
+  // Silently close any remaining open keypoints without broadcasting "未验证" to the student.
+  if (remainingOpen.length > 0) {
+    // Ensure we are in scaffold before emitting keypoint_unverified (e.g. if canVerify happened with no trailing beats).
+    const lastType = actions.at(-1)?.type;
+    if (lastType === 'keypoint_complete') {
+      emit({ type: 'speak', stage, text: '这节课我们先到这里。' });
+    }
+    for (const point of remainingOpen) {
+      const step = emit({ type: 'keypoint_unverified', keypoint_id: point.id });
+      trace.unverified ??= point.id;
+      trace.unverifiedStepId ??= step;
+    }
+  }
+
+  if (scene.ask) {
+    if (actions.at(-1)?.type === 'keypoint_complete') {
+      emit({
+        type: 'new_page',
+        page_id: allocate('page'),
+        title: teachingPoint?.title ?? '白板笔记',
+      });
+    }
     const common = {
       type: 'ask' as const,
       card_id: allocate('ask'),
-      prompt,
-      ...(hint === undefined ? {} : { hint }),
-      ...(transfer ? { checkpoint: 'verify' as const } : {}),
+      prompt: scene.ask,
+      stage,
+      ...(scene.hint === undefined ? {} : { hint: scene.hint }),
     };
     emit(
-      options
+      scene.choices
         ? {
             ...common,
             mode: 'choice',
-            options: shuffledOptions(options, `${context.seed}:${schedule.nextStep}`),
+            options: shuffledOptions(scene.choices, `${context.seed}:${schedule.nextStep}`),
           }
         : { ...common, mode: 'open' },
     );
   }
 
-  const initialState: TeachingState = scene.resolution ? 'handoff' : 'diagnose';
-  const lowEffortStreak =
-    policy.phase === 'first-low-effort' || checked.unverified
-      ? Math.min(context.progress.lowEffortStreak + 1, 2)
-      : 0;
+  if (Object.keys(silentDrops).length > 0) {
+    trace.silentDrops = silentDrops;
+  }
+
+  const lowEffortStreak = policy.allowChoices
+    ? Math.min(context.progress.lowEffortStreak + 1, 2)
+    : 0;
   return validateTurn(
     context,
     { actions, illustration, keypoints, initialState, trace },
-    true,
     lowEffortStreak,
-    checked.finishing,
   );
 }
 

@@ -49,20 +49,27 @@ function simulatedReply(prompt, { lesson, played, speech, ask, index }) {
 }
 
 function playDraft(current, output, onlyFirstBeat = false) {
-  const { next_ask: next, panels, resolution } = output;
-  const visiblePanels = onlyFirstBeat ? panels.slice(0, 1) : panels;
-  current.played.push(...visiblePanels.map((panel) => ({ type: 'board', ...panel })));
-  if (!onlyFirstBeat && resolution?.text) current.speech.push(resolution.text);
-  for (const panel of visiblePanels) {
-    if (panel.voiceover) current.speech.push(panel.voiceover);
+  const { ask, board, choices, say = [] } = output;
+  if (board) {
+    current.played.push({
+      type: 'board',
+      title: board.title,
+      content: board.content,
+      ...(board.formula && { formula: board.formula }),
+    });
   }
-  current.ask =
-    onlyFirstBeat || !next
-      ? undefined
-      : {
-          prompt: next.prompt,
-          ...(next.options && { options: next.options }),
-        };
+  if (onlyFirstBeat) {
+    if (!board && say.length) current.speech.push(say[0]);
+    current.ask = undefined;
+    return;
+  }
+  current.speech.push(...say);
+  current.ask = ask
+    ? {
+        prompt: ask,
+        ...(choices && { options: choices }),
+      }
+    : undefined;
 }
 
 export async function startLiveLoopback(

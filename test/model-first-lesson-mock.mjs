@@ -1,20 +1,14 @@
 // Course-planner fixtures use topic-specific plans, not the offline lesson generator.
-export function countingScene(status) {
+export function countingScene(stage = 'i_do') {
   return {
-    diagnosis: {
-      status,
-      summary: status === 'opening' ? '先预测合并后的数量。' : '沿着学生的选择澄清推理。',
-      strategy: '用已核对的算式构造直觉选项。',
+    stage,
+    say: ['把两组物件合在一起，再数一数。'],
+    board: {
+      title: '先观察合并',
+      content: '2 + 3 = ?',
+      highlight: '2 + 3',
     },
-    panels: [
-      {
-        title: '先观察合并',
-        content: '2 + 3 = ?',
-        highlight: '2 + 3',
-        voiceover: '把两组物件合在一起，再数一数。',
-      },
-    ],
-    next_ask: { prompt: '两组合并后共有多少？', options: ['4 个', '5 个'] },
+    ask: '两组合并后共有多少？',
   };
 }
 
@@ -35,7 +29,7 @@ export function firstLesson(counting) {
           depth: 'application',
         },
       ],
-      opening: countingScene('opening'),
+      opening: countingScene('i_do'),
     };
   return {
     keypoints: [
@@ -59,19 +53,13 @@ export function firstLesson(counting) {
       },
     ],
     opening: {
-      diagnosis: {
-        status: 'opening',
-        summary: '先检查读数。',
-        strategy: '比较刚插入和稳定后的温度。',
+      stage: 'i_do',
+      say: ['同一杯水，两个读数。'],
+      board: {
+        title: '杯水的两次读数',
+        content: '刚放入：21 ℃。等一分钟：24 ℃。',
       },
-      panels: [
-        {
-          title: '杯水的两次读数',
-          content: '刚放入：21 ℃。等一分钟：24 ℃。',
-          voiceover: '同一杯水，两个读数。',
-        },
-      ],
-      next_ask: { prompt: '这两个读数能直接证明水变热了吗？' },
+      ask: '这两个读数能直接证明水变热了吗？',
     },
   };
 }

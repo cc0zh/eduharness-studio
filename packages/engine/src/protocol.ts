@@ -13,9 +13,17 @@ export const DepthTagSchema = Type.Union([
 ]);
 export type DepthTag = Static<typeof DepthTagSchema>;
 
+export const TeachingStageSchema = Type.Union([
+  Type.Literal('i_do'),
+  Type.Literal('we_do'),
+  Type.Literal('you_do'),
+]);
+export type TeachingStage = Static<typeof TeachingStageSchema>;
+
 const BoardColumnSchema = Type.Integer({ minimum: 1, maximum: 3 });
 const StepIdSchema = Type.Integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER });
 const FormulaSchema = Type.Optional(Type.String({ minLength: 1 }));
+const OptionalStageSchema = Type.Optional(TeachingStageSchema);
 
 export const BoardActionSchema = Type.Object({
   type: Type.Literal('board'),
@@ -26,6 +34,7 @@ export const BoardActionSchema = Type.Object({
   depth: Type.Optional(DepthTagSchema),
   content: Type.String({ minLength: 1 }),
   formula: FormulaSchema,
+  stage: OptionalStageSchema,
 });
 
 export const NewColumnActionSchema = Type.Object({
@@ -84,6 +93,7 @@ export const GraphActionSchema = Type.Object({
   svg_markup: Type.String({ minLength: 1 }),
   formula: FormulaSchema,
   diagram: Type.Optional(GraphDiagramSchema),
+  stage: OptionalStageSchema,
 });
 
 export const SpeakActionSchema = Type.Object({
@@ -91,6 +101,7 @@ export const SpeakActionSchema = Type.Object({
   step_id: StepIdSchema,
   text: Type.String({ minLength: 1 }),
   checkpoint: Type.Optional(Type.Literal('verify')),
+  stage: OptionalStageSchema,
 });
 
 const askFields = {
@@ -100,6 +111,7 @@ const askFields = {
   prompt: Type.String({ minLength: 1 }),
   hint: Type.Optional(Type.String({ minLength: 1 })),
   checkpoint: Type.Optional(Type.Literal('verify')),
+  stage: OptionalStageSchema,
 };
 
 export const AskOptionSchema = Type.Object(

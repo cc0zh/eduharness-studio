@@ -7,41 +7,50 @@ type Calculation = { expression: string; exactText: string };
 
 const arithmetic: readonly Calculation[] = [{ expression: '8 + 4', exactText: '12' }];
 
-function turn(panel: Record<string, unknown>) {
-  const base = scene('clarifying');
-  return { ...base, panels: [{ ...base.panels[0], ...panel }] };
+function turn(patch: { board?: Record<string, unknown>; say?: string[] }) {
+  const base = scene('we_do');
+  return {
+    ...base,
+    board: { ...base.board, ...patch.board },
+    ...(patch.say ? { say: patch.say } : {}),
+  };
 }
 
-function compile(panel: Record<string, unknown>, calculations?: readonly Calculation[]) {
-  return compileTeacherTurn(answeredContext, turn(panel), calculations);
+function compile(
+  patch: { board?: Record<string, unknown>; say?: string[] },
+  calculations?: readonly Calculation[],
+) {
+  return compileTeacherTurn(answeredContext, turn(patch), calculations);
 }
 
-function rejection(panel: Record<string, unknown>, calculations?: readonly Calculation[]) {
-  const result = compile(panel, calculations);
+function rejection(
+  patch: { board?: Record<string, unknown>; say?: string[] },
+  calculations?: readonly Calculation[],
+) {
+  const result = compile(patch, calculations);
   assert.equal(result.ok, false, `expected numeric rejection, got ${JSON.stringify(result)}`);
   return result.ok ? '' : result.reasons.join('\n');
 }
 
-function acceptance(panel: Record<string, unknown>, calculations?: readonly Calculation[]) {
-  const result = compile(panel, calculations);
+function acceptance(
+  patch: { board?: Record<string, unknown>; say?: string[] },
+  calculations?: readonly Calculation[],
+) {
+  const result = compile(patch, calculations);
   assert.equal(result.ok, true, `expected numeric acceptance, got ${JSON.stringify(result)}`);
   return result;
 }
 
 function assertNumericConflict(
   reasons: string,
-  field: 'content' | 'formula' | 'voiceover',
+  field: 'content' | 'formula' | 'say',
   correct: string,
   conflicting: string,
 ) {
+  const expectedPath = field === 'say' ? '$.say[0]' : `$.board.${field}`;
   assert.ok(
-    reasons
-      .split('\n')
-      .some(
-        (reason) =>
-          reason.includes('panels') && /(?:\[0\]|\/0)/.test(reason) && reason.includes(field),
-      ),
-    `expected a panels[0].${field} diagnostic path; got: ${reasons}`,
+    reasons.split('\n').some((reason) => reason.includes(expectedPath)),
+    `expected ${expectedPath} diagnostic path; got: ${reasons}`,
   );
   assert.ok(reasons.includes(correct), `expected correct value ${correct}; got: ${reasons}`);
   assert.ok(
@@ -84,12 +93,12 @@ const equationFormats: readonly { name: string; render: (equation: string) => st
   { name: 'trailing question mark', render: (equation) => `${equation}?` },
 ];
 
-const fields = ['content', 'formula', 'voiceover'] as const;
+const fields = ['content', 'formula', 'say'] as const;
 
-function panelWithEquation(field: (typeof fields)[number], equation: string) {
-  if (field === 'content') return { content: `核对：${equation}` };
-  if (field === 'formula') return { formula: equation };
-  return { voiceover: `因此，${equation}` };
+function patchWithEquation(field: (typeof fields)[number], equation: string) {
+  if (field === 'content') return { board: { content: `核对：${equation}` } };
+  if (field === 'formula') return { board: { formula: equation } };
+  return { say: [`因此，${equation}`] };
 }
 
 for (const field of fields) {
@@ -98,8 +107,8 @@ for (const field of fields) {
       const bad = format.render('8+4=13');
       const good = format.render('8+4=12');
 
-      assertNumericConflict(rejection(panelWithEquation(field, bad)), field, '12', '13');
-      acceptance(panelWithEquation(field, good));
+      assertNumericConflict(rejection(patchWithEquation(field, bad)), field, '12', '13');
+      acceptance(patchWithEquation(field, good));
     });
   }
 }
@@ -107,7 +116,7 @@ for (const field of fields) {
 test('an unresolved arithmetic question is not mistaken for a wrong numeric result', () => {
   for (const field of fields) {
     assert.ok(
-      acceptance(panelWithEquation(field, '8+4=?')).ok,
+      acceptance(patchWithEquation(field, '8+4=?')).ok,
       `${field} should remain a question`,
     );
   }
@@ -116,39 +125,48 @@ test('an unresolved arithmetic question is not mistaken for a wrong numeric resu
 test('layout arguments are not math, and mathematical arguments are not discarded as layout', () => {
   const formula = (term: number) =>
     String.raw`8+4=\colorbox{#abcd}{\fcolorbox{red}{blue}{${term}}}`;
-  assertNumericConflict(rejection({ formula: formula(13) }), 'formula', '12', '13');
-  acceptance({ formula: formula(12) });
-  acceptance({ formula: String.raw`5+5=\binom{5}{2}` });
-  acceptance({ formula: String.raw`2+1=\frac{9}{3}` });
+  assertNumericConflict(rejection({ board: { formula: formula(13) } }), 'formula', '12', '13');
+  acceptance({ board: { formula: formula(12) } });
+  acceptance({ board: { formula: String.raw`5+5=\binom{5}{2}` } });
+  acceptance({ board: { formula: String.raw`2+1=\frac{9}{3}` } });
 });
 
 test('symbolic gaps do not hide tool conflicts or turn unrelated inequalities into equalities', () => {
   const formula = '12=a=13=b=8+4';
-  const reasons = rejection({ formula }, arithmetic);
+  const reasons = rejection({ board: { formula } }, arithmetic);
   assertNumericConflict(reasons, 'formula', '12', '13');
   assert.match(reasons, /calc_verify/);
-  acceptance({ formula: '12=a=12=b=8+4' }, arithmetic);
-  acceptance({ formula: '8+4=t' });
-  acceptance({ formula: '8+4=x<13' });
-  acceptance({ formula: '8+4=12 < 13=6+7' });
-  assertNumericConflict(rejection({ formula: '8+4=13 < 16' }), 'formula', '12', '13');
-  acceptance({ formula: '8+4=x²' });
+  acceptance({ board: { formula: '12=a=12=b=8+4' } }, arithmetic);
+  acceptance({ board: { formula: '8+4=t' } });
+  acceptance({ board: { formula: '8+4=x<13' } });
+  acceptance({ board: { formula: '8+4=12 < 13=6+7' } });
+  assertNumericConflict(rejection({ board: { formula: '8+4=13 < 16' } }), 'formula', '12', '13');
+  acceptance({ board: { formula: '8+4=x²' } });
 });
 
 const calculations: readonly Calculation[] = [{ expression: '10000 - 100', exactText: '9900' }];
-test('agreeing bound formula and subtitle still reject drift in the third field', () => {
-  const fields = {
+test('agreeing bound formula and say[] still reject drift in board content', () => {
+  const boardBase = {
     bindings: [{ key: 'healthy', expression: '10000-100' }],
     formula: String.raw`\text{健康人数}=10000-100={{healthy}},\quad \text{患病人数}=100`,
-    voiceover: '健康人数为 {{healthy}} 人。健康人数为 {{healthy}} 人。',
   };
-  const reasons = rejection({ ...fields, content: '健康人数为 9000 人。' }, calculations);
+  const say = ['健康人数为 {{healthy}} 人。'];
+  const reasons = rejection(
+    { board: { ...boardBase, content: '健康人数为 9000 人。' }, say },
+    calculations,
+  );
   assertNumericConflict(reasons, 'content', '9900', '9000');
   assert.match(reasons, /calc_verify/);
-  acceptance({ ...fields, content: '健康人数为 9900 人。' }, calculations);
+  acceptance({ board: { ...boardBase, content: '健康人数为 9900 人。' }, say }, calculations);
 
-  const differentFormula = { ...fields, formula: String.raw`\text{健康人数}=9100` };
-  const conflicting = rejection({ ...differentFormula, content: '健康人数为 9000 人。' });
+  const conflicting = rejection({
+    board: {
+      ...boardBase,
+      formula: String.raw`\text{健康人数}=9100`,
+      content: '健康人数为 9000 人。',
+    },
+    say: ['健康人数为 9100 人。'],
+  });
   assertNumericConflict(conflicting, 'content', '9100', '9000');
 });
 
@@ -160,26 +178,40 @@ test('thousands separators preserve a whole number, without consuming function c
     [String.raw`\frac{12,000}{3}`, '4,000', '4,001'],
   ]) {
     for (const field of fields) {
-      acceptance(panelWithEquation(field, `${lhs} = ${correct}`));
-      const reasons = rejection(panelWithEquation(field, `${lhs} = ${wrong}`));
-      assert.match(reasons, new RegExp(`\\$\\.panels\\[0\\]\\.${field}`));
+      acceptance(patchWithEquation(field, `${lhs} = ${correct}`));
+      const reasons = rejection(patchWithEquation(field, `${lhs} = ${wrong}`));
+      const expected = field === 'say' ? '\\$\\.say\\[0\\]' : `\\$\\.board\\.${field}`;
+      assert.match(reasons, new RegExp(expected));
     }
   }
-  acceptance({ formula: 'max(12,300)=300' });
-  assertNumericConflict(rejection({ formula: 'max(12,300)=12300' }), 'formula', '300', '12300');
-  acceptance({ formula: String.raw`C(5,2)=10,\quad 7+2=9` });
-  acceptance({ content: '核对：12,000 − 300 = 11,700,确实没错。' });
+  acceptance({ board: { formula: 'max(12,300)=300' } });
+  assertNumericConflict(
+    rejection({ board: { formula: 'max(12,300)=12300' } }),
+    'formula',
+    '300',
+    '12300',
+  );
+  acceptance({ board: { formula: String.raw`C(5,2)=10,\quad 7+2=9` } });
+  acceptance({ board: { content: '核对：12,000 − 300 = 11,700,确实没错。' } });
 });
 
 const resultFormats = [...equationFormats, { name: 'bare calculation', render: () => '10000-100' }];
-for (const field of ['content', 'voiceover'] as const) {
+for (const field of ['content', 'say'] as const) {
   for (const { name, render } of resultFormats) {
     test(`same calculation, correct formula and drifting ${field}: ${name}`, () => {
       const formula = render('10000-100=9900');
-      const reasons = rejection({ formula, [field]: '计算结果为 9000 人。' }, calculations);
+      const patch =
+        field === 'content'
+          ? { board: { formula, content: '计算结果为 9000 人。' } }
+          : { board: { formula }, say: ['计算结果为 9000 人。'] };
+      const reasons = rejection(patch, calculations);
       assertNumericConflict(reasons, field, '9900', '9000');
       assert.match(reasons, /calc_verify/);
-      acceptance({ formula, [field]: '计算结果为 9900 人。' }, calculations);
+      const fixed =
+        field === 'content'
+          ? { board: { formula, content: '计算结果为 9900 人。' } }
+          : { board: { formula }, say: ['计算结果为 9900 人。'] };
+      acceptance(fixed, calculations);
     });
   }
 }
@@ -191,9 +223,11 @@ for (const label of ['', String.raw`\text{绕路总长}=`]) {
       test(`same path edges versus a different sum: ${label || 'plain'}, ${wrapper('…')}, completed=${complete}`, () => {
         const equation = (sum: string, value: string) =>
           wrapper(`${label}${sum}=${complete ? value : '?'}`);
-        const wrong = rejection({ content: pathProse, formula: equation('1+(-3)+1', '-1') });
+        const wrong = rejection({
+          board: { content: pathProse, formula: equation('1+(-3)+1', '-1') },
+        });
         assertNumericConflict(wrong, 'formula', '[-3, -1]', '1+(-3)+1');
-        acceptance({ content: pathProse, formula: equation('(-3)+(-1)', '-4') });
+        acceptance({ board: { content: pathProse, formula: equation('(-3)+(-1)', '-4') } });
       });
     }
   }
@@ -202,59 +236,22 @@ for (const label of ['', String.raw`\text{绕路总长}=`]) {
 test('different reported edge weights on the same route are rejected even if the totals match', () => {
   const content = 's→a→t 的边权依次是 1、5。';
   const formula = String.raw`\text{路径长度}=1+5=6`;
-  const wrong = rejection({ content, formula, voiceover: 's→a→t 的边权依次是 2、4。' });
-  assertNumericConflict(wrong, 'voiceover', '[1, 5]', '[2, 4]');
-  acceptance({ content, formula, voiceover: content });
+  const wrong = rejection({
+    board: { content, formula },
+    say: ['s→a→t 的边权依次是 2、4。'],
+  });
+  assertNumericConflict(wrong, 'say', '[1, 5]', '[2, 4]');
+  acceptance({ board: { content, formula }, say: [content] });
 });
 
 test('an implausible square-root result is rejected but a reasonable approximation is accepted', () => {
-  const wrong = rejection({ formula: 'sqrt(2) = 99' });
+  const wrong = rejection({ board: { formula: 'sqrt(2) = 99' } });
   assertNumericConflict(wrong, 'formula', '1.414', '99');
-  acceptance({ formula: 'sqrt(2) = 1.4142' });
-  assert.ok(acceptance({ formula: 'sqrt(2) ≈ 1.4142' }).ok);
+  acceptance({ board: { formula: 'sqrt(2) = 1.4142' } });
+  assert.ok(acceptance({ board: { formula: 'sqrt(2) ≈ 1.4142' } }).ok);
 });
 
-const quotedErrors = [
-  '学生误算成：\n8+4=13',
-  '### 学生误算成\n> ✘ 8+4=13',
-  '| 学生误算 | 结果 |\n| --- | ---: |\n| 8+4 | 13 |',
-  '✘ 8+4=13',
-];
-
-for (const quote of quotedErrors) {
-  test(`quoted_error is preserved verbatim but excluded from numeric audit: ${quote.slice(0, 18)}`, () => {
-    const result = acceptance(
-      {
-        content: '正确推导：8+4=12',
-        formula: '8+4=12',
-        voiceover: '总数是 12。',
-        quoted_error: quote,
-      },
-      arithmetic,
-    );
-    assert.ok(result.ok);
-    const board = result.actions.find((action) => action.type === 'board');
-    assert.ok(board?.type === 'board');
-    assert.ok(board.content.includes(quote), `board must retain the original quote: ${quote}`);
-    const wrong = rejection({ content: '| 教师推导 |\n| --- |\n| 8+4=14 |', quoted_error: quote });
-    assertNumericConflict(wrong, 'content', '12', '14');
-  });
-}
-
-test('quoted wrong work cannot exempt an incorrect teacher derivation in another field', () => {
-  const reasons = rejection(
-    {
-      content: '正确计算应为 12。',
-      formula: '8+4=13',
-      quoted_error: '学生误算成：\n8+4=13',
-    },
-    arithmetic,
-  );
-  assertNumericConflict(reasons, 'formula', '12', '13');
-});
-
-test('parenthesized teacher work remains audited independently of quoted_error', () => {
-  const quoted_error = '| 学生错算 |\n| --- |\n| 8+4=13 |';
+test('parenthesized teacher work remains audited', () => {
   for (const render of [
     (rhs: number) => `教师的验算（8+4=${rhs}）。`,
     (rhs: number) => `教师的验算 (8+4=${rhs})。`,
@@ -262,10 +259,10 @@ test('parenthesized teacher work remains audited independently of quoted_error',
     (rhs: number) => `验算：8+4=${rhs}（人）。`,
     (rhs: number) => `两步验算（8+4=${rhs}，另算 7+2=9）。`,
   ]) {
-    assertNumericConflict(rejection({ content: render(14), quoted_error }), 'content', '12', '14');
-    acceptance({ content: render(12), quoted_error });
+    assertNumericConflict(rejection({ board: { content: render(14) } }), 'content', '12', '14');
+    acceptance({ board: { content: render(12) } });
   }
-  acceptance({ content: '式子里的 (8+4)×2=24；x(8+4)=15。', quoted_error });
+  acceptance({ board: { content: '式子里的 (8+4)×2=24；x(8+4)=15。' } });
 });
 
 test('derivative and prime function notations are not misread as bare parenthesized numbers', () => {
@@ -283,16 +280,16 @@ test('derivative and prime function notations are not misread as bare parenthesi
     String.raw`f'(x)\big|_{x=-1.4} = -2.8`,
   ]) {
     for (const field of fields) {
-      acceptance(panelWithEquation(field, good));
+      acceptance(patchWithEquation(field, good));
     }
   }
   assertNumericConflict(
-    rejection({ content: "计算导数：f'(-1.4) = 2×(-1.4) = -2.9" }),
+    rejection({ board: { content: "计算导数：f'(-1.4) = 2×(-1.4) = -2.9" } }),
     'content',
     '-14/5',
     '-29/10',
   );
-  assertNumericConflict(rejection({ content: "他说'8+4=13'" }), 'content', '12', '13');
+  assertNumericConflict(rejection({ board: { content: "他说'8+4=13'" } }), 'content', '12', '13');
 });
 
 test('non-terminating fractions tolerate half-ULP rounded decimals and percents without weakening exact checks', () => {
@@ -305,12 +302,14 @@ test('non-terminating fractions tolerate half-ULP rounded decimals and percents 
     '81/87 = 0.931 = 93.1%',
   ]) {
     for (const field of fields) {
-      acceptance(panelWithEquation(field, good));
+      acceptance(patchWithEquation(field, good));
     }
   }
   acceptance({
-    formula: String.raw`\text{成功率}=\frac{81}{87}`,
-    content: '成功率 = 93.1%。',
+    board: {
+      formula: String.raw`\text{成功率}=\frac{81}{87}`,
+      content: '成功率 = 93.1%。',
+    },
   });
   for (const [bad, correct, conflicting] of [
     ['81/87 = 90%', '27/29', '9/10'],
@@ -321,12 +320,19 @@ test('non-terminating fractions tolerate half-ULP rounded decimals and percents 
     ['1/4 = 0.2', '1/4', '1/5'],
     ['81/87 = 93.1% = 93%', '931/1000', '93/100'],
   ] as const) {
-    assertNumericConflict(rejection({ content: `核对：${bad}` }), 'content', correct, conflicting);
+    assertNumericConflict(
+      rejection({ board: { content: `核对：${bad}` } }),
+      'content',
+      correct,
+      conflicting,
+    );
   }
   assertNumericConflict(
     rejection({
-      formula: String.raw`\text{成功率}=\frac{81}{87}`,
-      content: '成功率 = 90%。',
+      board: {
+        formula: String.raw`\text{成功率}=\frac{81}{87}`,
+        content: '成功率 = 90%。',
+      },
     }),
     'content',
     '27/29',

@@ -143,27 +143,25 @@ test('offline first low effort gets a two-choice scaffold; repeated low effort a
   assert.equal(afterSkip?.trace.playedStepIds?.includes(unverifiedStep), true);
 });
 
-for (const playedCount of [61, 64]) {
-  test(`offline live lesson at ${playedCount} acknowledged beats closes and resumes inside 70`, async (t) => {
+for (const playedTurns of [15, 16]) {
+  test(`offline live lesson at ${playedTurns} acknowledged turns closes and resumes at turn ceiling`, async (t) => {
     const fixture = makeFixture(t);
     const offline = createFauxModelGateway();
     const store = createSessionStore(
       sessionDatabase(fixture.database.db),
       createTeacherPlanner(offline.gateway),
     );
-    const actions: Action[] = Array.from({ length: playedCount - 1 }, (_, i) => ({
-      type: 'speak',
-      step_id: (i + 1) * 10,
-      text: '已讲过的例子。',
-    }));
-    const ask = {
-      type: 'ask',
-      mode: 'open',
-      step_id: playedCount * 10,
-      card_id: 'q',
-      prompt: '怎么配对？',
-    } as const;
-    actions.push(ask);
+    const opening: Action[] = [
+      { type: 'speak', step_id: 10, stage: 'i_do', text: '先看一个具体的配对例子。' },
+      {
+        type: 'ask',
+        mode: 'open',
+        step_id: 20,
+        card_id: 'q-1',
+        prompt: '怎么配对？',
+        stage: 'i_do',
+      },
+    ];
     const draft = lessonDraft();
     const started = await store.start({
       ...fixture.options(false),
@@ -173,7 +171,7 @@ for (const playedCount of [61, 64]) {
             ...point,
             status: i === 0 ? 'active' : 'pending',
           })),
-          actions,
+          actions: opening,
         },
         openingEvidence: {
           diagnosis: { status: 'opening', summary: '观察配对', strategy: '举例' },
@@ -183,17 +181,36 @@ for (const playedCount of [61, 64]) {
       }),
     });
     assert.ok('snapshot' in started);
-    const { session_id: id, generation } = started.snapshot;
-    const stream = store.openStream(id, generation);
+    const { session_id: id } = started.snapshot;
+    let generation = started.snapshot.generation;
+    let stream = store.openStream(id, generation);
     assert.ok(stream && !('error' in stream));
-    for (const action of actions) {
+    for (const action of opening) {
       const next = store.poll(stream);
       assert.equal(next.kind, 'beat');
       assert.deepEqual(next.beat.action, action);
       assert.ok('ok' in store.progress(id, { generation, last_played_step_id: action.step_id }));
     }
-    let askStep = ask.step_id;
-    if (playedCount === 61) {
+    let askStep = opening[1].step_id;
+    for (let turn = 1; turn < playedTurns; turn++) {
+      const interrupted = await store.interrupt(id, {
+        generation,
+        last_played_step_id: askStep,
+        text: `第 ${turn} 轮先再举一个具体例子。`,
+      });
+      assert.ok(!('error' in interrupted), JSON.stringify(interrupted));
+      generation = interrupted.generation;
+      stream = store.openStream(id, generation);
+      assert.ok(stream && !('error' in stream));
+      for (const kind of ['speak', 'board', 'ask']) {
+        const next = store.poll(stream);
+        assert.equal(next.kind, 'beat');
+        assert.equal(next.beat.action.type, kind);
+        askStep = next.beat.action.step_id;
+        assert.ok('ok' in store.progress(id, { generation, last_played_step_id: askStep }));
+      }
+    }
+    if (playedTurns === 15) {
       const low = await store.answer(id, { generation, ask_step_id: askStep, text: '１' });
       assert.ok('ok' in low, JSON.stringify(low));
       for (const kind of ['speak', 'board', 'ask']) {
@@ -208,7 +225,7 @@ for (const playedCount of [61, 64]) {
     assert.ok('ok' in handoff, JSON.stringify(handoff));
     const cue = store.poll(stream);
     assert.equal(cue.kind, 'beat');
-    assert.ok(cue.beat.action.type === 'speak' && cue.beat.action.text.includes('未验证'));
+    assert.ok(cue.beat.action.type === 'speak' && !cue.beat.action.text.includes('未验证'));
     assert.ok(
       'ok' in store.progress(id, { generation, last_played_step_id: cue.beat.action.step_id }),
     );
@@ -223,7 +240,7 @@ for (const playedCount of [61, 64]) {
       text: ' 还有一个问题。 ',
     });
     assert.ok(!('error' in resumed), JSON.stringify(resumed));
-    assert.equal(resumed.state, 'scaffold');
+    assert.equal(resumed.state, 'diagnose');
     assert.deepEqual(
       resumed.keypoints?.map(({ status }) => status),
       ['active', 'pending'],
@@ -231,7 +248,7 @@ for (const playedCount of [61, 64]) {
     const continuation = store.openStream(id, resumed.generation);
     assert.ok(continuation && !('error' in continuation));
     const types: Action['type'][] = [];
-    for (let i = 0; i < 5; i++) {
+    for (let i = 0; i < 3; i++) {
       const next = store.poll(continuation);
       assert.equal(next.kind, 'beat');
       assert.ok(next.beat.action.step_id > issued.beat.action.step_id);
@@ -244,16 +261,9 @@ for (const playedCount of [61, 64]) {
           }),
       );
     }
-    assert.deepEqual(types, [
-      'keypoint_unverified',
-      'speak',
-      'keypoint_unverified',
-      'new_page',
-      'board',
-    ]);
+    assert.deepEqual(types, ['speak', 'keypoint_unverified', 'keypoint_unverified']);
     const final = store.inspect(id);
     assert.equal(final?.snapshot.state, 'completed');
-    assert.equal(final.snapshot.playedActions.length, 70);
     assert.deepEqual(
       final.snapshot.keypoints?.map(({ status }) => status),
       ['unverified', 'unverified'],

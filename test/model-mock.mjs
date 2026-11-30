@@ -59,7 +59,6 @@ function modelCourse(counting) {
 }
 
 function modelLesson(graph = false) {
-  const label = '分母只包含已经报警的样本';
   return {
     keypoints: [
       {
@@ -81,52 +80,55 @@ function modelLesson(graph = false) {
       misconceptions: ['将样本波动误认成真实变化'],
     },
     opening: {
-      diagnosis: {
-        status: 'opening',
-        summary: '先圈定观测集合。',
-        strategy: '从已经观测到的样本开始。',
-      },
-      panels: [
-        {
-          title: graph ? '样本与阈值' : '已观测的样本',
-          content: '先只看已观测的样本，再判断读数代表什么。',
-          ...(graph && graph !== 'marked'
-            ? {
-                diagram: {
-                  diagram_kind: 'distribution',
-                  description: '用轴和阈值说明已报警样本的分布范围，不推算未知数值。',
-                },
-              }
-            : {}),
-          ...(!graph || graph === 'marked' ? { highlight: '已观测的样本' } : {}),
-          voiceover:
-            graph && graph !== 'marked'
-              ? '先读图上的观测范围，再作判断。'
-              : '一个读数足够说明真实规律吗？',
-        },
+      stage: 'i_do',
+      say: [
+        graph && graph !== 'marked'
+          ? '先读图上的观测范围，再作判断。'
+          : '一个读数足够说明真实规律吗？',
       ],
-      next_ask: { prompt: '报警后的概率应该先看哪一组？', options: [label, '所有带标签的样本'] },
+      ...(graph && graph !== 'marked'
+        ? {
+            diagram: {
+              title: '样本与阈值',
+              diagram_kind: 'distribution',
+              description: '用轴和阈值说明已观测的样本与已报警样本的分布范围，不推算未知数值。',
+            },
+          }
+        : {
+            board: {
+              title: graph ? '样本与阈值' : '已观测的样本',
+              content: '先只看已观测的样本，再判断读数代表什么。',
+              highlight: '已观测的样本',
+            },
+          }),
+      ask: '报警后的概率应该先看哪一组？',
     },
   };
 }
 
 function teacherAnswer(classroom) {
   const label = classroom.input.text;
-  return {
-    diagnosis: {
-      status: 'clarifying',
-      summary: `按选项文字核对：${label}`,
-      strategy: '沿着学生指出的样本范围继续推理。',
-    },
-    panels: [
-      {
-        title: '选中的样本',
-        content: label,
-        highlight: '样本',
-        voiceover: '你指出了这一组样本，我们据此继续核对。',
+  if (label === '我没懂') {
+    return {
+      stage: 'we_do',
+      say: ['没关系，我们先挑一个直觉方向。'],
+      board: {
+        title: '缩小范围',
+        content: '先看条件限定的是哪一批样本。',
       },
-    ],
-    next_ask: { prompt: '下一步应统计哪一部分？' },
+      ask: '报警后的概率应该先看哪一组？',
+      choices: ['分母只包含已经报警的样本', '所有带标签的样本'],
+    };
+  }
+  return {
+    stage: 'we_do',
+    say: ['你指出了这一组样本，我们据此继续核对。'],
+    board: {
+      title: '选中的样本',
+      content: label,
+      highlight: '样本',
+    },
+    ask: '下一步应统计哪一部分？',
   };
 }
 
@@ -288,10 +290,9 @@ export async function startModelMock(
             arguments: JSON.stringify({ value: teacherAnswer(classroom) }),
           };
         } else if (teacher) {
-          const value = countingScene('clarifying');
+          const value = countingScene('we_do');
           if (!triedPrematureResolution) {
-            // An ordinary choice answer is not a transfer check. Exercise the real phase schema.
-            value.resolution = { text: '提出了一个判断。', conclusion: '还不能据此过关。' };
+            value.choices = ['4 个', '5 个'];
             triedPrematureResolution = true;
           }
           functionCall = { name: 'emit_result', arguments: JSON.stringify({ value }) };
