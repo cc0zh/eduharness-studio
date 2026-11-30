@@ -1,10 +1,93 @@
 import { KindGuard, type Static, type TSchema, Type } from '@sinclair/typebox';
 import { CalcVerifyParamsSchema } from './calc-verify.js';
-import { DepthTagSchema } from './protocol.js';
-import type { TeacherPacing } from './teacher-pacing.js';
-import { TeacherDiagnosisSchema, teacherText as text } from './teacher-protocol.js';
+import { CopperplateDiagramSpecSchema } from './graph-ir.js';
+import { liveLessonKeypointCount, projectKeypointProgress } from './lesson-playback.js';
+import { type Action, DepthTagSchema, type Keypoint } from './protocol.js';
+import { stripBlankOptionalFields } from './structured-model-output.js';
+import {
+  LessonBasisSchema,
+  TeacherDiagnosisSchema,
+  type TeacherTurnContext,
+  teacherAnswerEvidence,
+  teacherText as text,
+} from './teacher-protocol.js';
 
 const strict = { additionalProperties: false };
+const bindingKey = Type.String({ pattern: '^[a-z][a-z0-9_]{0,23}$' });
+const bindingFormat = Type.Optional(
+  Type.Union([Type.Literal('decimal'), Type.Literal('fraction')], {
+    description:
+      '通常省略（有限小数输出小数，有理分数自动转最简分数）；仅需强制分数时填 "fraction"。',
+  }),
+);
+
+// ---------------------------------------------------------------------------
+// Pacing & Beat Budget
+// ---------------------------------------------------------------------------
+
+export const lessonBeatLimit = 70;
+export const minTeachingTurnBeats = 3; // A bare panel may still need a page and a question.
+
+// A pending point needs a cue and an honest outcome. The recap needs a page and a board.
+const outcomeBeats = 2;
+const recapBeats = 2;
+const maxSinglePanelTurnBeats = 8; // One page, board, mark, voiceover, question and outcome.
+const closeReserve = (openPoints: number) => outcomeBeats * openPoints + recapBeats;
+export const isOpenKeypoint = (point: Keypoint) =>
+  point.status === 'pending' || point.status === 'active';
+
+export function teacherPacing(playedBeats: number, keypoints: readonly Keypoint[]) {
+  const openPoints = keypoints.filter(isOpenKeypoint).length;
+  const teachingBeats = lessonBeatLimit - playedBeats - closeReserve(openPoints);
+  return {
+    playedBeats,
+    openPoints,
+    teachingBeats,
+    tight: teachingBeats <= maxSinglePanelTurnBeats * Math.max(1, openPoints),
+    close: teachingBeats < minTeachingTurnBeats,
+  };
+}
+
+export type TeacherPacing = ReturnType<typeof teacherPacing>;
+
+export function teacherBeatBudgetReason(
+  playedBeats: number,
+  actions: readonly Action[],
+  keypointsBeforeTurn?: readonly Keypoint[],
+  finishing = false,
+) {
+  if (playedBeats + actions.length > lessonBeatLimit) {
+    return keypointsBeforeTurn
+      ? `beat budget exceeded: at most ${lessonBeatLimit - playedBeats} new beats; trim panels, highlights or voiceover`
+      : `beat budget exhausted: this closure would exceed ${lessonBeatLimit} acknowledged beats`;
+  }
+  if (!keypointsBeforeTurn) return undefined;
+
+  // A turn can be cut after any acknowledged beat. Only a played outcome releases its reserve.
+  // Once all keypoints are resolved on a finishing turn, its recap is bounded by the 70-beat cap.
+  const open = new Set(keypointsBeforeTurn.filter(isOpenKeypoint).map(({ id }) => id));
+  const available = lessonBeatLimit - playedBeats - closeReserve(open.size);
+  let used = 0;
+  let peak = 0;
+  for (const action of actions) {
+    used++;
+    if (
+      (action.type === 'keypoint_complete' || action.type === 'keypoint_unverified') &&
+      open.delete(action.keypoint_id)
+    ) {
+      used -= outcomeBeats;
+    }
+    if (!finishing || open.size > 0) peak = Math.max(peak, used);
+  }
+  return peak > available
+    ? `beat budget exceeded: ${available} beats available before the reserved close; trim panels, highlights or voiceover`
+    : undefined;
+}
+
+// ---------------------------------------------------------------------------
+// Single-Beat Declarative Teaching IR Schema
+// ---------------------------------------------------------------------------
+
 const GraphDraftSchema = Type.Object(
   {
     diagram_kind: Type.Union([
@@ -13,20 +96,24 @@ const GraphDraftSchema = Type.Object(
       Type.Literal('distribution'),
     ]),
     description: text(240),
+    spec: Type.Optional(CopperplateDiagramSpecSchema),
   },
   {
     ...strict,
     description:
-      '至多一张板书可附配图需求。仅为不易用文字表达的几何位置、结构关系或概率分布配图。只描述已有关系、数据与标签，不写 SVG；正文需独立讲清楚，不在图里提前揭晓答案。若需逐字高亮正文，优先展示文字，不请求配图。',
+      '至多一张板书可附配图需求。学生要求画图，或概念需要几何/结构/分布图辅助理解时填写。推荐直接提供声明式 spec（structure / distribution / geometry）由引擎 0 延迟编译为铜版图；提供 diagram 时优先出图，不再被 highlight 覆盖。',
   },
 );
 export type TeacherGraphDraft = Static<typeof GraphDraftSchema>;
 
 const boardFields = {
   title: text(48, '短标题。'),
-  content: text(500, '独立可读的正文，可用紧凑的 Markdown 对比表。'),
+  content: text(
+    500,
+    '独立可读的正文，可直接写紧凑的 Markdown 对比表；声明了 bindings 时可用 {{key}} 引用。',
+  ),
   formula: Type.Optional(text(140, '不带 $ 定界符的 LaTeX。')),
-  highlight: Type.Optional(text(56, '逐字摘自这一分镜板书正文的短语。')),
+  highlight: Type.Optional(text(56, '逐字摘自这一分镜板书正文的短语（若本块已有配图则可省略）。')),
   voiceover: Type.Optional(text(140, '随这一分镜讲的一句口语字幕，补充板书而非念稿。')),
 };
 
@@ -37,26 +124,21 @@ const PanelSchema = Type.Object(
       Type.Array(
         Type.Object(
           {
-            key: Type.String({ pattern: '^[a-z][a-z0-9_]{0,23}$' }),
+            key: bindingKey,
             expression: Type.String({
               ...CalcVerifyParamsSchema.properties.expression,
               description:
-                '纯数值常量算式（可用 + - * / ^ () 及常用数学函数，禁写变量名或引用其他 binding）；仅放有精确值的算式，无理数或四舍五入值直接用 ≈ 写。',
+                '纯数值算式（可用 + - * / ^ ()、常用数学函数，或引用先前声明的 {{key}}）；仅在需要精确数值计算时填写。',
             }),
-            format: Type.Optional(
-              Type.Union([Type.Literal('decimal'), Type.Literal('fraction')], {
-                description:
-                  '通常省略（有限小数输出小数，有理分数自动转最简分数）；仅需强制分数时填 "fraction"。',
-              }),
-            ),
+            format: bindingFormat,
           },
           strict,
         ),
         {
           minItems: 1,
-          maxItems: 6,
+          maxItems: 12,
           description:
-            '有精确数值推导时，用纯数字算式声明计算结果或复用数（禁写变量名或跨 binding 引用）；同一卡片用 {{key}} 引用。',
+            '仅在有精确数值推导时填写；非数学课请省略。同一板书的正文、公式、字幕与配图可用 {{key}} 引用。',
         },
       ),
     ),
@@ -132,6 +214,11 @@ export const TeacherTurnOutputSchema = Type.Object(
   strict,
 );
 export type TeacherTurnOutput = Static<typeof TeacherTurnOutputSchema>;
+export type TeacherPanel = TeacherTurnOutput['panels'][number];
+
+// ---------------------------------------------------------------------------
+// Turn Policy & Schema Description
+// ---------------------------------------------------------------------------
 
 export type TurnPhase =
   | 'opening'
@@ -170,7 +257,7 @@ export function defineTurnPolicy(policy: TurnFields, pacing: TeacherPacing): Tur
       ...strict,
       description:
         policy.nextAsk === 'conditional'
-          ? '自然交权的问题；仅在最后一个要点确实过关时省略。'
+          ? '自然交权的问题；仅在最后一个要点过关收尾时省略。'
           : '用一个问题自然交权。',
     },
   );
@@ -185,16 +272,11 @@ export function defineTurnPolicy(policy: TurnFields, pacing: TeacherPacing): Tur
         },
         strict,
       ),
-      ...(policy.insertKeypoint && !pacing.tight
-        ? { insert_keypoint: Type.Optional(insertKeypoint) }
-        : {}),
+      ...(policy.insertKeypoint ? { insert_keypoint: Type.Optional(insertKeypoint) } : {}),
       ...(policy.resolution ? { resolution: Type.Optional(resolution) } : {}),
       panels: Type.Array(
         policy.diagram ? PanelSchema : Type.Omit(PanelSchema, ['diagram'], strict),
-        {
-          ...panelList,
-          maxItems: pacing.tight ? 1 : panelList.maxItems,
-        },
+        panelList,
       ),
       ...(policy.nextAsk === 'omit'
         ? {}
@@ -208,6 +290,91 @@ export function defineTurnPolicy(policy: TurnFields, pacing: TeacherPacing): Tur
     schema: schema as unknown as typeof TeacherTurnOutputSchema,
     pacing,
   };
+}
+
+const commonPolicy = {
+  insertKeypoint: false,
+  resolution: false,
+  transferAsk: false,
+  diagram: true,
+  nextAsk: 'required',
+} as const;
+const openingPolicy = {
+  ...commonPolicy,
+  phase: 'opening',
+  diagnoses: ['opening'],
+} as const;
+export const openingTurnPolicy = defineTurnPolicy(openingPolicy, teacherPacing(0, []));
+
+const normalDiagnoses = [
+  'misconception',
+  'missing_prereq',
+  'answer_seeking',
+  'clarifying',
+] as const;
+
+export function teacherTurnPolicy(context: TeacherTurnContext): TurnPolicy {
+  const { keypoints, currentIndex } = projectKeypointProgress(context.keypoints, context.played);
+  const pacing = teacherPacing(context.played.length, keypoints);
+  if (pacing.close) {
+    return defineTurnPolicy(
+      {
+        ...commonPolicy,
+        phase: 'budget-close',
+        diagnoses: ['clarifying'],
+        diagram: false,
+        nextAsk: 'omit',
+      },
+      pacing,
+    );
+  }
+  if (context.input.kind === 'opening') return defineTurnPolicy(openingPolicy, pacing);
+
+  const active = keypoints[currentIndex]?.status === 'active';
+  const last = currentIndex === keypoints.length - 1;
+  if (!active && keypoints.length && context.input.kind === 'interrupt') {
+    return defineTurnPolicy(
+      { ...commonPolicy, phase: 'closing', diagnoses: ['clarifying'], nextAsk: 'omit' },
+      pacing,
+    );
+  }
+  const { ask, effort, substantive } = teacherAnswerEvidence(context);
+  if (effort) {
+    const unverified = effort === 'skip' || context.progress.lowEffortStreak > 0;
+    return defineTurnPolicy(
+      {
+        ...commonPolicy,
+        phase: unverified ? 'unverified' : 'first-low-effort',
+        diagnoses: ['low_effort'],
+        diagram: false,
+        nextAsk: unverified && last ? 'omit' : 'required',
+      },
+      pacing,
+    );
+  }
+
+  const canAssess = active && substantive && ask?.checkpoint === 'verify';
+  return defineTurnPolicy(
+    {
+      phase:
+        context.input.kind === 'interrupt'
+          ? 'interrupt'
+          : ask?.checkpoint === 'verify'
+            ? 'verify'
+            : 'answer',
+      diagnoses: canAssess ? [...normalDiagnoses, 'mastered'] : normalDiagnoses,
+      insertKeypoint:
+        active &&
+        !!ask &&
+        context.progress.insertedCount < 2 &&
+        keypoints.length < liveLessonKeypointCount.maxItems,
+      resolution: canAssess,
+      transferAsk: active && !!ask && substantive && ask.checkpoint !== 'verify',
+      diagram: true,
+      nextAsk: canAssess && last ? 'conditional' : 'required',
+    },
+    pacing,
+  );
 }
 
 function shape(node: TSchema): string {
@@ -242,4 +409,124 @@ export function describeTeacherTurn(policy: TurnPolicy): string {
     });
   }
   return `本轮输出字段骨架（? 可省略，[] 为数组项；不写未列出的字段）：\n${fields(policy.schema, '').join('\n')}`;
+}
+
+// ---------------------------------------------------------------------------
+// Syntax Normalization
+// ---------------------------------------------------------------------------
+
+// Attempts to use an obsolete model contract or to smuggle action/SVG fields are not noise.
+const reserved = new Set([
+  'actions',
+  'boards',
+  'spoken',
+  'verify_feedback',
+  'checkpoint',
+  'keypoint_complete',
+  'keypoint_unverified',
+  'mark_unverified',
+  'svg',
+  'svg_markup',
+  '__proto__',
+  'constructor',
+  'prototype',
+]);
+
+const sensitiveKey =
+  /(?:api[_-]?key|access[_-]?key|private[_-]?key|token|secret|password|credential|authorization|cookie)/i;
+
+function blank(value: unknown) {
+  return (
+    value === null ||
+    value === undefined ||
+    (typeof value === 'string' && !value.trim()) ||
+    (Array.isArray(value) && !value.length) ||
+    (typeof value === 'object' && Object.keys(value).length === 0)
+  );
+}
+
+function tidy(value: unknown, schema: TSchema, key = ''): unknown {
+  if (KindGuard.IsArray(schema) && Array.isArray(value)) {
+    const items = key === 'options' ? value.slice(0, 4) : value;
+    return items.map((item) => tidy(item, schema.items));
+  }
+  if (
+    KindGuard.IsUnion(schema) &&
+    value !== null &&
+    typeof value === 'object' &&
+    !Array.isArray(value)
+  ) {
+    const kind = (value as Record<string, unknown>).kind;
+    if (typeof kind === 'string') {
+      const matched = schema.anyOf.find(
+        (member) =>
+          KindGuard.IsObject(member) &&
+          Object.hasOwn(member.properties, 'kind') &&
+          KindGuard.IsLiteral(member.properties.kind) &&
+          member.properties.kind.const === kind,
+      );
+      if (matched) return tidy(value, matched, key);
+    }
+    return value;
+  }
+  if (
+    !KindGuard.IsObject(schema) ||
+    value === null ||
+    typeof value !== 'object' ||
+    Array.isArray(value)
+  )
+    return value;
+  return Object.fromEntries(
+    Object.entries(value).flatMap(([name, entry]) => {
+      if (!Object.hasOwn(schema.properties, name)) {
+        return reserved.has(name) || sensitiveKey.test(name) ? [[name, entry]] : [];
+      }
+      const field = schema.properties[name];
+      if (KindGuard.IsOptional(field) && (blank(entry) || (name === 'transfer' && entry === false)))
+        return [];
+      return [[name, tidy(entry, field, name)]];
+    }),
+  );
+}
+
+export function normalizeBySchema(value: unknown, schema: TSchema): unknown {
+  return tidy(value, schema);
+}
+
+/** The gateway screens the raw payload for secrets before accepting this projection. */
+export function normalizeTeacherTurn(value: unknown): unknown {
+  // Use the full vocabulary, not the phase subset: a recognized forbidden field still fails validation.
+  return tidy(value, TeacherTurnOutputSchema);
+}
+
+export function normalizeLessonOpening(value: unknown): unknown {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return value;
+  const record = value as Record<string, unknown>;
+  const opening = record.opening;
+  const openingRecord =
+    opening !== null && typeof opening === 'object' && !Array.isArray(opening)
+      ? (opening as Record<string, unknown>)
+      : undefined;
+  const hoistNextAsk =
+    openingRecord !== undefined && blank(openingRecord.next_ask) && !blank(record.next_ask);
+  return Object.fromEntries(
+    Object.entries(record).flatMap(([key, entry]) => {
+      if (key === 'next_ask' && hoistNextAsk) return [];
+      if (key === 'opening') {
+        const merged = hoistNextAsk ? { ...openingRecord, next_ask: record.next_ask } : entry;
+        return [[key, normalizeTeacherTurn(merged)]];
+      }
+      if (key === 'basis') {
+        const cleaned = stripBlankOptionalFields(tidy(entry, LessonBasisSchema));
+        return blank(cleaned) ||
+          (typeof cleaned === 'object' &&
+            cleaned !== null &&
+            !Array.isArray(cleaned) &&
+            Object.values(cleaned).every(blank))
+          ? []
+          : [[key, cleaned]];
+      }
+      return [[key, entry]];
+    }),
+  );
 }

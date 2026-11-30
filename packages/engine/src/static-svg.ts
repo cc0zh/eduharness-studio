@@ -74,6 +74,10 @@ function validAttribute(name: string, value: string, root: boolean, palette?: Re
       return /^(?:start|middle|end)$/.test(value);
     case 'font-family':
       return value === 'sans-serif';
+    case 'font-weight':
+      return /^(?:normal|bold|400|500|600|700)$/.test(value);
+    case 'dominant-baseline':
+      return /^(?:auto|middle|central|hanging)$/.test(value);
     default:
       return false;
   }

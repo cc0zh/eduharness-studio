@@ -90,7 +90,7 @@ function modelLesson(graph = false) {
         {
           title: graph ? '样本与阈值' : '已观测的样本',
           content: '先只看已观测的样本，再判断读数代表什么。',
-          ...(graph
+          ...(graph && graph !== 'marked'
             ? {
                 diagram: {
                   diagram_kind: 'distribution',
@@ -235,7 +235,13 @@ export async function startModelMock(
         const counting = String(prompt).includes('"topic":"数量合并"');
         const drawsGraph = typeof prompt === 'string' && prompt.includes('绘图任务');
         if (drawsGraph && graph === 'timeout')
-          await new Promise((resolve) => setTimeout(resolve, 8_000));
+          await new Promise((resolve) => {
+            const timer = setTimeout(resolve, 15_000);
+            req.once('close', () => {
+              clearTimeout(timer);
+              resolve();
+            });
+          });
         const graphMarkup =
           graph === 'malicious'
             ? '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 60" onload="alert(1)"><script/></svg>'

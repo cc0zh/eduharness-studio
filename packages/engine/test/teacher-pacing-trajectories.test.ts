@@ -56,15 +56,13 @@ function proposal(
   else if (passed) status = 'mastered';
   else if (style === 'prerequisite' && answered) status = 'missing_prereq';
   const panel = scene().panels[0];
-  const panels = Array.from(
-    { length: 1 + random(schema.properties.panels.maxItems ?? 1) },
-    (_, index) => ({
-      ...panel,
-      title: `例子 ${turn}.${index}`,
-      ...(random(3) === 0 ? { voiceover: undefined } : {}),
-      ...(random(3) === 0 ? { highlight: undefined } : {}),
-    }),
-  );
+  const maxPanels = pacing.tight ? 1 : (schema.properties.panels.maxItems ?? 1);
+  const panels = Array.from({ length: 1 + random(maxPanels) }, (_, index) => ({
+    ...panel,
+    title: `例子 ${turn}.${index}`,
+    ...(random(3) === 0 ? { voiceover: undefined } : {}),
+    ...(random(3) === 0 ? { highlight: undefined } : {}),
+  }));
   const transfer =
     answered && !ask.checkpoint && !insert && (style === 'mastery' || style === 'prerequisite');
   const nextAsk: TeacherTurnOutput['next_ask'] = {
@@ -215,8 +213,7 @@ for (const style of styles) {
     for (const result of results) {
       assert.ok(result.beats <= limit);
       if (style === 'mastery') assert.ok(result.mastered >= 2 && result.unverified === 0);
-      if (style === 'stuck')
-        assert.ok(result.budgetCloses && result.reduced && result.mastered === 0);
+      if (style === 'stuck') assert.ok(result.budgetCloses && result.mastered === 0);
       if (style === 'interrupt') assert.ok(result.interrupts && result.mastered === 0);
       if (style === 'prerequisite') assert.ok(result.inserts && result.mastered >= 2);
       if (style === 'low-effort') {

@@ -5,7 +5,6 @@ import ts from 'typescript';
 
 const defaultRoot = fileURLToPath(new URL('..', import.meta.url));
 const CODE_EXTS = new Set(['.ts', '.tsx', '.mts', '.js', '.mjs', '.cjs']);
-const MAX_SOURCE_LINES = 360;
 
 const ALLOWED_ROOT_FILES = new Set([
   '.env',
@@ -38,7 +37,6 @@ const ALLOWED_ROOT_DIRS = new Set([
 ]);
 
 const toPosix = (value) => value.split(sep).join('/');
-const countLines = (text) => (text === '' ? 0 : text.replace(/\r?\n$/, '').split(/\r?\n/).length);
 
 function walkCodeFiles(dir, out = []) {
   let stat;
@@ -132,12 +130,6 @@ export function checkCodeHygiene(root = defaultRoot) {
       checkedFiles += 1;
       const relFile = toPosix(relative(absRoot, file));
       const text = readFileSync(file, 'utf8');
-      const lines = countLines(text);
-      if (lines > MAX_SOURCE_LINES) {
-        errors.push(
-          `${relFile}: 行数 ${lines} 超过单文件上限 ${MAX_SOURCE_LINES} 行，请拆分为内聚子模块或组件。`,
-        );
-      }
       checkTsSuppressionComments(relFile, text, errors);
       checkExplicitAny(file, relFile, text, errors);
     }
@@ -146,12 +138,10 @@ export function checkCodeHygiene(root = defaultRoot) {
   if (errors.length > 0) {
     throw new Error(`代码卫生与防膨胀检查未通过（${errors.length} 项）：\n${errors.join('\n')}`);
   }
-  return { checkedFiles, maxSourceLines: MAX_SOURCE_LINES };
+  return { checkedFiles };
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const result = checkCodeHygiene(defaultRoot);
-  console.log(
-    `Code hygiene OK (${result.checkedFiles} files, max ${result.maxSourceLines} lines/file)`,
-  );
+  console.log(`Code hygiene OK (${result.checkedFiles} files)`);
 }

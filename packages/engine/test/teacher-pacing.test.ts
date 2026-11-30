@@ -10,8 +10,8 @@ import {
   type TeacherTurnContext,
   teacherTurnPolicy,
 } from '../src/teacher.js';
-import { teacherBeatBudgetReason } from '../src/teacher-pacing.js';
 import { teacherSceneInstructions } from '../src/teacher-prompt.js';
+import { teacherBeatBudgetReason } from '../src/teacher-semantics.js';
 import {
   answeredContext,
   fauxResult,
@@ -68,11 +68,8 @@ test('the phase mask counts acknowledged beats and only unresolved points, not s
   assert.ok(Value.Check(regular, twoPanels));
   assert.ok(Value.Check(regular, insertion));
   assert.ok(Value.Check(tight, example));
-  assert.equal(Value.Check(tight, twoPanels), false);
-  assert.equal(Value.Check(tight, insertion), false);
-  const rejected = compileTeacherTurn(three, insertion);
-  assert.ok(!rejected.ok);
-  assert.match(rejected.reasons.join(' '), /insert_keypoint: unexpected field/);
+  assert.ok(Value.Check(tight, twoPanels));
+  assert.ok(Value.Check(tight, insertion));
 
   const [first, ...rest] = three.played;
   const resolved = teacherTurnPolicy({
@@ -88,8 +85,7 @@ test('the phase mask counts acknowledged beats and only unresolved points, not s
   const prompt = teacherSceneInstructions(tightPolicy);
   assert.match(prompt, /硬顶 70 拍/);
   assert.match(prompt, /已上屏 39 拍，3 个要点尚无结果/);
-  assert.match(prompt, /panels：1 项列表/);
-  assert.doesNotMatch(prompt, /insert_keypoint/);
+  assert.match(prompt, /panels：1–2 项列表/);
 });
 
 test('a schema-valid overlong scene receives the compiler budget reason on the next #3 attempt', async () => {

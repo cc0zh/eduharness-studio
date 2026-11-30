@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { sessionDatabase } from './session-db.js';
-import type { TeacherOperationLock } from './session-teacher.js';
+export type TeacherOperationLock = { scope: string; token: string };
 
 type Store = ReturnType<typeof sessionDatabase>;
 type TeacherTurnBusy = { error: 'teacher_turn_busy' };

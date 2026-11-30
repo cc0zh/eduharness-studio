@@ -12,28 +12,33 @@ import { DepthTagSchema } from './protocol.js';
 import type { LessonTraceSpan } from './session-protocol.js';
 import { type ModelGateway, ModelGenerationError } from './structured-model.js';
 import { compileTeacherTurn } from './teacher-compiler.js';
-import { normalizeReply, type TeacherTurnContext } from './teacher-context.js';
 import {
   materializeTeacherGraph,
   modelGraphOptions,
   TeacherGraphEvidenceSchema,
 } from './teacher-graph.js';
-import { normalizeBySchema, normalizeLessonOpening } from './teacher-normalize.js';
-import { openingTurnPolicy } from './teacher-policy.js';
-import { teacherSceneInstructions } from './teacher-prompt.js';
-import { LessonBasisSchema, TeacherDiagnosisSchema } from './teacher-protocol.js';
-import {
-  maxTeacherAttempts,
-  modelRejectionReasons,
-  teacherCorrectionInstructions,
-} from './teacher-retry.js';
 import {
   calcVerifyTeacherTool,
   captureTeacherTools,
+  maxTeacherAttempts,
   maxTeacherToolCalls,
+  modelRejectionReasons,
   type TeacherTool,
+  teacherCorrectionInstructions,
+  teacherSceneInstructions,
   teacherToolInstructions,
-} from './teacher-tools.js';
+} from './teacher-prompt.js';
+import {
+  LessonBasisSchema,
+  normalizeReply,
+  TeacherDiagnosisSchema,
+  type TeacherTurnContext,
+} from './teacher-protocol.js';
+import {
+  normalizeBySchema,
+  normalizeLessonOpening,
+  openingTurnPolicy,
+} from './teacher-semantics.js';
 
 const strict = { additionalProperties: false };
 const short = (maxLength: number) => Type.String({ minLength: 1, maxLength });

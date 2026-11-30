@@ -58,7 +58,7 @@ test('fraction and negative bindings are atomic in a TeX expression', () => {
 test('bad, ambiguous, or unbound templates fail with field diagnostics before playback', () => {
   const duplicate = { key: 'same', expression: '2+2' };
   for (const [fields, pattern] of [
-    [{ content: '结果 {{missing}}' }, /content: undeclared key/],
+    [{ bindings: [duplicate], content: '结果 {{missing}}' }, /content: undeclared key/],
     [{ bindings: [duplicate, duplicate] }, /bindings\[1\]\.key: duplicate/],
     [
       { bindings: [{ key: 'bad', expression: '1/0' }] },
@@ -126,7 +126,11 @@ test('later panels resolve unambiguous earlier bindings while own bindings overr
   const forwardRef = compileTeacherTurn(answeredContext, {
     ...input,
     panels: [
-      { title: '一', content: '{{quantity}} 人。' },
+      {
+        title: '一',
+        content: '{{quantity}} 人。',
+        bindings: [{ key: 'other', expression: '1' }],
+      },
       {
         title: '二',
         content: '{{quantity}} 人。',
@@ -155,7 +159,10 @@ test('valid LaTeX nested braces in formula pass while undeclared placeholders st
     String.raw`\boxed{{{missing}}}`,
     '{{a}+{{missing}}}',
   ]) {
-    const bad = compile({ formula: badFormula });
+    const bad = compile({
+      bindings: [{ key: 'known', expression: '12' }],
+      formula: badFormula,
+    });
     assert.ok(!bad.ok, `expected rejection for ${badFormula}`);
     assert.match(bad.reasons.join('\n'), /panels\[0\]\.formula: undeclared key/);
   }
@@ -234,4 +241,62 @@ test('bare arithmetic is audited in resolution, qualitative claims are left to t
   });
   assert.ok(!overExpansion.ok);
   assert.match(overExpansion.reasons.join('\n'), /expansion is too long/);
+});
+
+test('panels support 8 bindings (e.g. Bayes breakdown) and structure nodes with distinct id=N labels do not conflict', () => {
+  const bayes = compile({
+    bindings: [
+      { key: 'total', expression: '10000' },
+      { key: 'sick', expression: '10000 * 0.01' },
+      { key: 'healthy', expression: '{{total}} - {{sick}}' },
+      { key: 'tp', expression: '{{sick}} * 0.99' },
+      { key: 'fn', expression: '{{sick}} - {{tp}}' },
+      { key: 'fp', expression: '{{healthy}} * 0.05' },
+      { key: 'pos', expression: '{{tp}} + {{fp}}' },
+      { key: 'ppv', expression: '{{tp}} / {{pos}}', format: 'fraction' },
+    ],
+    content: '总计 {{total}} 人，阳性 {{pos}} 人（真阳 {{tp}}，假阳 {{fp}}），后验 {{ppv}}。',
+  });
+  assert.ok(bayes.ok, bayes.ok ? undefined : bayes.reasons.join('\n'));
+
+  const sqlJoin = compile({
+    content: '左表三条记录按客户号匹配右表订单。',
+    diagram: {
+      diagram_kind: 'structure',
+      description: 'LEFT JOIN 客户与订单匹配',
+      spec: {
+        kind: 'structure',
+        layout: 'flow',
+        nodes: [
+          { id: 'c1', label: '客户号=1', sublabel: '张三' },
+          { id: 'c2', label: '客户号=2', sublabel: '李四' },
+          { id: 'c3', label: '客户号=3', sublabel: '王五' },
+        ],
+        edges: [
+          { from: 'c1', to: 'c2', label: 'id=1' },
+          { from: 'c2', to: 'c3', label: 'id=2' },
+        ],
+      },
+    },
+  });
+  assert.ok(sqlJoin.ok, sqlJoin.ok ? undefined : sqlJoin.reasons.join('\n'));
+
+  // Arithmetic errors inside an individual structure node label are still caught.
+  const badNode = compile({
+    content: '检查节点算式。',
+    diagram: {
+      diagram_kind: 'structure',
+      description: '错误节点算式',
+      spec: {
+        kind: 'structure',
+        nodes: [
+          { id: 'a', label: '2 + 3 = 6' },
+          { id: 'b', label: '终点' },
+        ],
+        edges: [{ from: 'a', to: 'b' }],
+      },
+    },
+  });
+  assert.ok(!badNode.ok);
+  assert.match(badNode.reasons.join('\n'), /5, not 6/);
 });

@@ -9,11 +9,11 @@ import {
   LessonRecordSchema,
   projectEvidenceMessages,
   projectKeypointProgress,
+  projectPlayedActions,
   validateBlueprint,
   validateLessonScript,
 } from '@eduharness-studio/engine';
 import { Value } from '@sinclair/typebox/value';
-import { playedSessionActions } from './session-cursor.js';
 import { sessionReader } from './session-db.js';
 
 const usage = `Usage: pnpm run export:judge --out-dir NEW_DIRECTORY [--db FILE] [--session ID ...]
@@ -66,17 +66,19 @@ function readExport(db: DatabaseSync, requested: readonly string[]) {
       try {
         const session = reader.load(sessionId);
         if (!session) throw new ExportError('session_not_found');
-        if (!validateLessonScript(session.queue.script))
-          throw new ExportError('invalid_session_data');
-        const played = playedSessionActions(session);
-        const confirmed = reader.playedStepIds(sessionId);
+        if (!validateLessonScript(session.script)) throw new ExportError('invalid_session_data');
+        const cache = reader.cacheRow(sessionId);
+        if (cache && cache.lastPlayed !== session.lastPlayed)
+          throw new JudgeProjectionError('cursor_mismatch');
+        const played = projectPlayedActions(session);
+        const confirmed = session.playedStepIds;
         if (
           confirmed.length !== played.length ||
           played.some(({ step_id }, i) => confirmed[i] !== step_id)
         )
           throw new JudgeProjectionError('cursor_mismatch');
 
-        const records = reader.records(sessionId);
+        const records = session.records;
         if (records.some((record) => !Value.Check(LessonRecordSchema, record)))
           throw new ExportError('invalid_session_data');
         const row = courseFor.get(sessionId);
@@ -91,13 +93,13 @@ function readExport(db: DatabaseSync, requested: readonly string[]) {
         const transcript = projectEvidenceMessages({
           topic: course.topic,
           lesson,
-          basisObjective: session.queue.basis?.objective,
+          basisObjective: session.basis?.objective,
           played,
           records,
           lastPlayedStepId: session.lastPlayed,
           knownCredentials,
         });
-        const { keypoints } = projectKeypointProgress(session.queue.script.keypoints, played);
+        const { keypoints } = projectKeypointProgress(session.script.keypoints, played);
         for (const field of [
           sessionId,
           course.id,

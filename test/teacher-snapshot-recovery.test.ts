@@ -28,12 +28,13 @@ test('a duplicate-answer receipt never mixes an old session with a newer SQLite 
   const prepare = database.db.prepare.bind(database.db);
   database.db.prepare = (sql) => {
     const statement = prepare(sql);
-    if (sql.includes('SELECT payload_json FROM session_events WHERE session_id = ? AND kind = ?')) {
-      const get = statement.get.bind(statement);
-      Object.defineProperty(statement, 'get', {
+    if (sql.includes('SELECT kind, payload_json FROM session_events WHERE session_id = ?')) {
+      const all = statement.all.bind(statement);
+      Object.defineProperty(statement, 'all', {
         value(...parameters: unknown[]) {
-          if (parameters[1] === 'answer') race?.();
-          return get(...parameters);
+          const rows = all(...parameters);
+          race?.();
+          return rows;
         },
       });
     }
@@ -74,9 +75,14 @@ test('a duplicate-answer receipt never mixes an old session with a newer SQLite 
       queue.askStep = null;
       queue.script.keypoints.unshift({ id: 'cross-worker', title: '额外前置', objective: '检查跨连接收据', depth: 'intuition', status: 'active' });
       queue.teacher.insertedCount += 1;
+      const now = new Date().toISOString();
       db.prepare("UPDATE sessions SET state = 'diagnose', snapshot_json = ? WHERE id = ?").run(JSON.stringify(queue), id);
       db.prepare('INSERT INTO session_events (session_id, kind, payload_json, created_at) VALUES (?, ?, ?, ?)')
-        .run(id, 'answer', JSON.stringify({ kind: 'answer', generation, ask_step_id: askStep, text: 'the earlier answer' }), new Date().toISOString());
+        .run(id, 'script-updated', JSON.stringify({ generation, script: queue.script, teacher: queue.teacher, askStep: null }), now);
+      db.prepare('INSERT INTO session_events (session_id, kind, payload_json, created_at) VALUES (?, ?, ?, ?)')
+        .run(id, 'state', JSON.stringify({ from: 'handoff', to: 'diagnose', generation, step_id: askStep }), now);
+      db.prepare('INSERT INTO session_events (session_id, kind, payload_json, created_at) VALUES (?, ?, ?, ?)')
+        .run(id, 'answer', JSON.stringify({ kind: 'answer', generation, ask_step_id: askStep, text: 'the earlier answer' }), now);
       db.exec('COMMIT');
       Atomics.store(signal, 0, 1);
       Atomics.notify(signal, 0);

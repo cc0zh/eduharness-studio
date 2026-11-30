@@ -1,20 +1,24 @@
 import type { DatabaseSync } from 'node:sqlite';
-import type {
-  LessonBasis,
-  LessonRecord,
-  LessonScript,
-  LessonTraceSpan,
-  TeacherTurnTrace,
-  TeachingState,
-  TeachingTransition,
+import {
+  type LessonBasis,
+  type LessonBeat,
+  type LessonRecord,
+  type LessonScript,
+  type LessonTraceSpan,
+  reduceSession,
+  SESSION_EVENT_VERSION,
+  type SessionAggregate,
+  type SessionEvent,
+  type TeacherTurnTrace,
+  type TeachingState,
+  type TeachingTransition,
 } from '@eduharness-studio/engine';
 import type { TeacherProgress } from '@eduharness-studio/engine/teacher';
 
-const sessionVersion = 1;
-const currentFormat = `json_extract(snapshot_json, '$.version') = ${sessionVersion}`;
+const currentFormat = `json_extract(snapshot_json, '$.version') = ${SESSION_EVENT_VERSION}`;
 
-interface QueueData {
-  version: typeof sessionVersion;
+interface MaterializedQueue {
+  version: typeof SESSION_EVENT_VERSION;
   generation: number;
   retired: boolean;
   askStep: number | null;
@@ -24,46 +28,150 @@ interface QueueData {
   basis?: LessonBasis;
 }
 
-export interface StoredSession {
-  id: string;
-  state: TeachingState;
-  lastPlayed: number;
-  queue: QueueData;
+const KNOWN_EVENT_KINDS = new Set<SessionEvent['kind']>([
+  'created',
+  'state',
+  'stream',
+  'superseded',
+  'retired',
+  'beat',
+  'played-step',
+  'subtitle',
+  'answer',
+  'interrupt',
+  'script-updated',
+  'trace',
+  'teacher-turn',
+]);
+
+function parseEventRow(kind: string, payloadJson: string): SessionEvent | undefined {
+  if (!KNOWN_EVENT_KINDS.has(kind as SessionEvent['kind'])) return undefined;
+  return { kind, payload: JSON.parse(payloadJson) } as SessionEvent;
+}
+
+function hydrateLegacySession(
+  row: {
+    id: string;
+    course_id: string | null;
+    lesson_id: string;
+    state: TeachingState;
+    lastPlayed: number;
+    snapshot_json: string;
+  },
+  events: readonly SessionEvent[],
+): SessionAggregate {
+  const queue = JSON.parse(row.snapshot_json) as MaterializedQueue;
+  const records: LessonRecord[] = [];
+  const playedStepIds: number[] = [];
+  const transitions: TeachingTransition[] = [];
+  const spans: LessonTraceSpan[] = [];
+  const teacherTurns: TeacherTurnTrace[] = [];
+  const interruptedGenerations: number[] = [];
+  let lastBeat: LessonBeat | undefined;
+  let lastSubtitle: Extract<LessonRecord, { kind: 'subtitle' }> | undefined;
+  let lastAnswer: Extract<LessonRecord, { kind: 'answer' }> | undefined;
+
+  for (const event of events) {
+    switch (event.kind) {
+      case 'state':
+        transitions.push(event.payload);
+        break;
+      case 'beat':
+        lastBeat = event.payload;
+        break;
+      case 'played-step':
+        if (typeof event.payload.step_id === 'number') playedStepIds.push(event.payload.step_id);
+        break;
+      case 'subtitle':
+        lastSubtitle = event.payload;
+        records.push(event.payload);
+        break;
+      case 'answer':
+        lastAnswer = event.payload;
+        records.push(event.payload);
+        break;
+      case 'interrupt':
+        interruptedGenerations.push(event.payload.previous_generation);
+        records.push(event.payload);
+        break;
+      case 'trace':
+        spans.push(event.payload);
+        break;
+      case 'teacher-turn':
+        teacherTurns.push(event.payload);
+        break;
+      default:
+        break;
+    }
+  }
+
+  return {
+    id: row.id,
+    version: SESSION_EVENT_VERSION,
+    courseId: row.course_id ?? '',
+    lessonId: row.lesson_id,
+    topic: queue.topic,
+    state: row.state,
+    generation: queue.generation,
+    retired: queue.retired,
+    lastPlayed: row.lastPlayed,
+    askStep: queue.askStep,
+    script: queue.script,
+    teacher: queue.teacher,
+    basis: queue.basis,
+    lastBeat,
+    lastSubtitle,
+    lastAnswer,
+    interruptedGenerations,
+    records,
+    playedStepIds,
+    transitions,
+    spans,
+    teacherTurns,
+  };
 }
 
 /** Shared persisted reads; safe to construct with a read-only SQLite connection. */
 export function sessionReader(db: DatabaseSync) {
-  const get = db.prepare(`
-    SELECT id, state, COALESCE(last_played_step_id, 0) AS lastPlayed, snapshot_json
+  const selectEvents = db.prepare(
+    'SELECT kind, payload_json FROM session_events WHERE session_id = ? ORDER BY id',
+  );
+  const getCache = db.prepare(`
+    SELECT id, course_id, lesson_id, state, COALESCE(last_played_step_id, 0) AS lastPlayed, snapshot_json
     FROM sessions WHERE id = ? AND ${currentFormat}
   `);
-  const records = db.prepare(`
-    SELECT payload_json FROM session_events WHERE session_id = ?
-      AND kind IN ('subtitle', 'answer', 'interrupt') ORDER BY id
-  `);
-  const playedSteps = db.prepare(`
-    SELECT payload_json FROM session_events
-    WHERE session_id = ? AND kind = 'played-step' ORDER BY id
-  `);
+
+  function events(id: string): SessionEvent[] {
+    const out: SessionEvent[] = [];
+    for (const row of selectEvents.all(id) as { kind: string; payload_json: string }[]) {
+      const parsed = parseEventRow(String(row.kind), String(row.payload_json));
+      if (parsed) out.push(parsed);
+    }
+    return out;
+  }
+
+  function cacheRow(id: string) {
+    return getCache.get(id) as
+      | {
+          id: string;
+          course_id: string | null;
+          lesson_id: string;
+          state: TeachingState;
+          lastPlayed: number;
+          snapshot_json: string;
+        }
+      | undefined;
+  }
+
   return {
-    load(id: string): StoredSession | undefined {
-      const row = get.get(id) as
-        | { id: string; state: TeachingState; lastPlayed: number; snapshot_json: string }
-        | undefined;
-      if (!row) return undefined;
-      const { snapshot_json, ...fields } = row;
-      return { ...fields, queue: JSON.parse(snapshot_json) as QueueData };
-    },
-    records(id: string) {
-      return records
-        .all(id)
-        .map(({ payload_json }) => JSON.parse(String(payload_json)) as LessonRecord);
-    },
-    playedStepIds(id: string) {
-      return playedSteps.all(id).map(({ payload_json }) => {
-        const payload = JSON.parse(String(payload_json)) as { step_id?: unknown } | null;
-        return payload?.step_id;
-      });
+    events,
+    cacheRow,
+    load(id: string): SessionAggregate | undefined {
+      const stream = events(id);
+      const reduced = reduceSession(id, stream);
+      if (reduced) return reduced;
+      const legacy = cacheRow(id);
+      return legacy ? hydrateLegacySession(legacy, stream) : undefined;
     },
     latestId() {
       const row = db
@@ -90,9 +198,16 @@ export function sessionReader(db: DatabaseSync) {
 
 export function sessionDatabase(db: DatabaseSync) {
   const reader = sessionReader(db);
-  const insert = db.prepare(`
+  const upsertCache = db.prepare(`
     INSERT INTO sessions (id, course_id, lesson_id, state, last_played_step_id, snapshot_json, updated_at)
-    VALUES (?, ?, ?, 'intake', NULL, ?, ?)
+    VALUES (?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(id) DO UPDATE SET
+      course_id = excluded.course_id,
+      lesson_id = excluded.lesson_id,
+      state = excluded.state,
+      last_played_step_id = excluded.last_played_step_id,
+      snapshot_json = excluded.snapshot_json,
+      updated_at = excluded.updated_at
   `);
   const latest = db.prepare(`
     SELECT id FROM sessions WHERE course_id = ? AND lesson_id = ? AND ${currentFormat}
@@ -108,31 +223,12 @@ export function sessionDatabase(db: DatabaseSync) {
     SELECT 1 FROM sessions WHERE id = ?
       AND json_type(snapshot_json, '$.version') IS NULL LIMIT 1
   `);
-  const header = db.prepare(`
-    SELECT state, COALESCE(last_played_step_id, 0) AS lastPlayed,
-      json_extract(snapshot_json, '$.generation') AS generation,
-      json_extract(snapshot_json, '$.askStep') AS askStep,
-      json_extract(snapshot_json, '$.retired') AS retired
-    FROM sessions WHERE id = ? AND ${currentFormat}
-  `);
-  const update = db.prepare(`
-    UPDATE sessions SET state = ?, last_played_step_id = ?, snapshot_json = ?, updated_at = ?
-    WHERE id = ?
-  `);
   const append = db.prepare(`
     INSERT INTO session_events (session_id, kind, payload_json, created_at) VALUES (?, ?, ?, ?)
   `);
-  const lastEvent = db.prepare(`
-    SELECT payload_json FROM session_events WHERE session_id = ? AND kind = ? ORDER BY id DESC LIMIT 1
-  `);
-  const diagnosticEvents = db.prepare(`
-    SELECT kind, payload_json FROM session_events WHERE session_id = ?
-      AND kind IN ('state', 'trace', 'teacher-turn') ORDER BY id
-  `);
-  const rotated = db.prepare(`
-    SELECT 1 FROM session_events WHERE session_id = ? AND kind = 'interrupt'
-      AND json_extract(payload_json, '$.previous_generation') = ? LIMIT 1
-  `);
+  const eventSourcedIds = db.prepare(
+    "SELECT DISTINCT session_id FROM session_events WHERE kind = 'created' ORDER BY id",
+  );
   const acquireTeacherLock = db.prepare(`
     INSERT INTO teacher_turn_locks (scope, token, expires_at) VALUES (?, ?, ?)
     ON CONFLICT(scope) DO UPDATE SET token = excluded.token, expires_at = excluded.expires_at
@@ -148,6 +244,56 @@ export function sessionDatabase(db: DatabaseSync) {
     'SELECT 1 FROM teacher_turn_locks WHERE scope LIKE ? AND expires_at > ? LIMIT 1',
   );
 
+  function materialize(session: SessionAggregate) {
+    const queue: MaterializedQueue = {
+      version: session.version,
+      generation: session.generation,
+      retired: session.retired,
+      askStep: session.askStep,
+      topic: session.topic,
+      script: session.script,
+      ...(session.teacher ? { teacher: session.teacher } : {}),
+      ...(session.basis ? { basis: session.basis } : {}),
+    };
+    upsertCache.run(
+      session.id,
+      session.courseId,
+      session.lessonId,
+      session.state,
+      session.lastPlayed || null,
+      JSON.stringify(queue),
+      new Date().toISOString(),
+    );
+  }
+
+  function appendEvents(id: string, newEvents: readonly SessionEvent[]): SessionAggregate {
+    const now = new Date().toISOString();
+    for (const event of newEvents) {
+      append.run(id, event.kind, JSON.stringify(event.payload), now);
+    }
+    const reduced = reader.load(id);
+    if (!reduced) throw new Error(`Missing event-sourced session ${id} after append`);
+    materialize(reduced);
+    return reduced;
+  }
+
+  function appendDiagnostics(
+    id: string,
+    diagnostics: readonly Extract<SessionEvent, { kind: 'trace' | 'teacher-turn' }>[],
+  ) {
+    const now = new Date().toISOString();
+    for (const event of diagnostics) {
+      append.run(id, event.kind, JSON.stringify(event.payload), now);
+    }
+  }
+
+  function rebuildSession(id: string): SessionAggregate | undefined {
+    const reduced = reduceSession(id, reader.events(id));
+    if (!reduced) return undefined;
+    materialize(reduced);
+    return reduced;
+  }
+
   return {
     ...reader,
     latest(courseId: string, lessonId: string) {
@@ -160,40 +306,15 @@ export function sessionDatabase(db: DatabaseSync) {
     hasUnversionedId(id: string) {
       return Boolean(unversionedById.get(id));
     },
-    insert(
-      id: string,
-      courseId: string,
-      lessonId: string,
-      topic: string,
-      script: LessonScript,
-      metadata: Pick<QueueData, 'teacher' | 'basis'> = {},
-    ) {
-      const queue: QueueData = {
-        version: sessionVersion,
-        generation: 0,
-        retired: false,
-        askStep: null,
-        topic,
-        script,
-        ...metadata,
-      };
-      insert.run(id, courseId, lessonId, JSON.stringify(queue), new Date().toISOString());
-      return { id, state: 'intake', lastPlayed: 0, queue } satisfies StoredSession;
-    },
-    header(id: string) {
-      return header.get(id) as
-        | (Pick<StoredSession, 'state' | 'lastPlayed'> & {
-            generation: number;
-            askStep: number | null;
-            retired: number;
-          })
-        | undefined;
-    },
-    save({ id, state, lastPlayed, queue }: StoredSession) {
-      update.run(state, lastPlayed || null, JSON.stringify(queue), new Date().toISOString(), id);
-    },
-    append(id: string, kind: string, payload: object) {
-      append.run(id, kind, JSON.stringify(payload), new Date().toISOString());
+    appendEvents,
+    appendDiagnostics,
+    rebuildSession,
+    rebuildAllSessions() {
+      let count = 0;
+      for (const row of eventSourcedIds.all() as { session_id: string }[]) {
+        if (rebuildSession(String(row.session_id))) count += 1;
+      }
+      return count;
     },
     acquireTeacherLock(scope: string, token: string, leaseMs: number) {
       const now = Date.now();
@@ -207,30 +328,6 @@ export function sessionDatabase(db: DatabaseSync) {
     },
     hasTeacherLock(prefix: string) {
       return Boolean(activeTeacherLock.get(`${prefix}%`, Date.now()));
-    },
-    lastEvent(id: string, kind: string): unknown {
-      const row = lastEvent.get(id, kind);
-      return typeof row?.payload_json === 'string' ? JSON.parse(row.payload_json) : undefined;
-    },
-    diagnostics(id: string) {
-      const transitions: TeachingTransition[] = [];
-      const spans: LessonTraceSpan[] = [];
-      const teacherTurns: TeacherTurnTrace[] = [];
-      for (const { kind, payload_json } of diagnosticEvents.all(id)) {
-        const payload: unknown = JSON.parse(String(payload_json));
-        if (kind === 'state') transitions.push(payload as TeachingTransition);
-        else if (kind === 'teacher-turn') teacherTurns.push(payload as TeacherTurnTrace);
-        else spans.push(payload as LessonTraceSpan);
-      }
-      return {
-        transitions,
-        spans,
-        playedStepIds: reader.playedStepIds(id).filter((step) => typeof step === 'number'),
-        ...(teacherTurns.length ? { teacherTurns } : {}),
-      };
-    },
-    wasInterrupted(id: string, generation: number) {
-      return Boolean(rotated.get(id, generation));
     },
     transaction<T>(write: () => T): T {
       db.exec('BEGIN IMMEDIATE');

@@ -4,8 +4,8 @@ import { KindGuard, type TSchema } from '@sinclair/typebox';
 import { Value } from '@sinclair/typebox/value';
 import type { Action } from '../src/protocol.js';
 import { compileTeacherTurn, type TeacherTurnContext, teacherTurnPolicy } from '../src/teacher.js';
-import { playedConclusions } from '../src/teacher-context.js';
 import { teacherPrompt } from '../src/teacher-prompt.js';
+import { playedConclusions } from '../src/teacher-protocol.js';
 import {
   answeredContext,
   masteredScene,
@@ -127,7 +127,7 @@ test('policy schema requires exactly two choices initially and prunes the last s
   );
   const finalPrompt = teacherPrompt(finalPoint, teacherTurnPolicy(finalPoint), [], [], [], [], 0);
   assert.match(finalPrompt, /^next_ask\?：/m);
-  assert.match(finalPrompt, /若最后一个要点判定为 mastered，必须省略 next_ask 直接收尾/);
+  assert.match(finalPrompt, /若最后一个要点已判定 mastered，必须省略 next_ask 直接收尾/);
   assert.match(finalPrompt, /^diagnosis\.status：.*"mastered"/m);
 });
 
@@ -158,7 +158,7 @@ test('working memory includes only one-line conclusions from acknowledged passes
   assert.doesNotMatch(promptThrough(2), /想象桌面上有五块积木/);
 });
 
-test('tight pacing explicitly caps the turn to one panel at the top of scene instructions', () => {
+test('tight pacing keeps consistent panel schema while surfacing remaining beat budget', () => {
   const dense: Action[] = Array.from({ length: 49 }, (_, i) => ({
     type: 'speak',
     step_id: i + 1,
@@ -172,7 +172,6 @@ test('tight pacing explicitly caps the turn to one panel at the top of scene ins
   const policy = teacherTurnPolicy(tightContext);
   assert.equal(policy.pacing.tight, true);
   const prompt = teacherPrompt(tightContext, policy, [], [], [], [], 0);
-  assert.match(prompt, /本轮仅提交 1 块板书/);
-  assert.match(prompt, /panels：1 项列表/);
+  assert.match(prompt, /panels：1–2 项列表/);
   assert.match(prompt, /next_ask\.options\?：2–4 项列表（文本，≤80 字/);
 });

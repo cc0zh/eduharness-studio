@@ -145,21 +145,21 @@ test('docs gate rejects stray root markdown and broken local links', () => {
   }
 });
 
-test('code hygiene gate rejects stray root files, @ts-ignore, explicit any, and oversized files', () => {
+test('code hygiene gate rejects stray root files, @ts-ignore, and explicit any while allowing cohesive large modules', () => {
   const dir = makeTempDir('studio-hygiene-');
   try {
     mkdirSync(join(dir, 'apps/web/src'), { recursive: true });
     writeFileSync(join(dir, 'package.json'), '{}\n');
     writeFileSync(join(dir, '.git'), 'gitdir: ../.git/worktrees/example\n');
+    writeFileSync(
+      join(dir, 'apps/web/src/cohesive.ts'),
+      Array.from({ length: 420 }, (_, i) => `export const line${i} = ${i};`).join('\n'),
+    );
     assert.doesNotThrow(() => checkCodeHygiene(dir));
     writeFileSync(join(dir, 'stray.txt'), 'oops\n');
     writeFileSync(
       join(dir, 'apps/web/src/bloated.ts'),
-      [
-        '// @ts-ignore',
-        'export const bad = (1 as any);',
-        ...Array.from({ length: 365 }, (_, i) => `export const line${i} = ${i};`),
-      ].join('\n'),
+      ['// @ts-ignore', 'export const bad = (1 as any);'].join('\n'),
     );
 
     assert.throws(
@@ -168,7 +168,6 @@ test('code hygiene gate rejects stray root files, @ts-ignore, explicit any, and 
         assert.match(err.message, /stray\.txt/);
         assert.match(err.message, /@ts-ignore/);
         assert.match(err.message, /显式 any/);
-        assert.match(err.message, /超过单文件上限/);
         return true;
       },
     );

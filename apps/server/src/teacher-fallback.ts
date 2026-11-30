@@ -1,7 +1,11 @@
-import type { LessonRecord } from '@eduharness-studio/engine';
 import {
   type Action,
+  decideSession,
+  type LessonRecord,
+  type LessonScript,
   projectKeypointProgress,
+  projectOptionalSessionKeypoints,
+  type SessionAggregate,
   validateLessonScript,
 } from '@eduharness-studio/engine';
 import {
@@ -11,16 +15,15 @@ import {
   teacherBeatBudgetReason,
   teacherTurnPolicy,
 } from '@eduharness-studio/engine/teacher';
-import type { SessionCursor } from './session-cursor.js';
-import type { StoredSession, sessionDatabase } from './session-db.js';
-import { sameSession, type TeacherOperationLock, teacherContext } from './session-teacher.js';
+import type { sessionDatabase } from './session-db.js';
+import type { TeacherOperationLock } from './session-lock.js';
+import { buildTeacherContext, sameSession } from './session-store.js';
 
 type Store = ReturnType<typeof sessionDatabase>;
 
 export function createTeacherFallback(
   store: Store,
-  cursor: SessionCursor,
-  traceOffline: (session: StoredSession, name: string, durationMs: number) => void,
+  traceOffline: (session: SessionAggregate, name: string, durationMs: number) => void,
 ) {
   function unavailableTurn(
     context: TeacherTurnContext,
@@ -104,7 +107,6 @@ export function createTeacherFallback(
       reinforce(`从「${current.title.slice(0, 48)}」的一个例子重新开始。`);
       ask(current, `${id}-ask`);
     }
-    // An unavailable model must not bypass the same closure reserve applied to live scenes.
     const overBudget = teacherBeatBudgetReason(played.length, actions, keypoints);
     if (overBudget) return { ok: false as const, reasons: [overBudget] };
     return {
@@ -121,24 +123,25 @@ export function createTeacherFallback(
   }
 
   function answer(
-    expected: StoredSession,
+    expected: SessionAggregate,
     entry: Extract<LessonRecord, { kind: 'answer' }>,
     operation: TeacherOperationLock,
     optionId?: string,
   ) {
     return store.transaction(() => {
-      const current = cursor.owned(expected.id, expected.queue.generation);
-      if ('error' in current) return current;
+      const current = store.load(expected.id);
+      if (!current) return { error: 'session_not_found' as const };
       if (
+        current.retired ||
+        current.generation !== expected.generation ||
         !store.ownsTeacherLock(operation.scope, operation.token) ||
         !sameSession(expected, current)
       ) {
-        return { error: 'stale_generation' } as const;
+        return { error: 'stale_generation' as const };
       }
-      const progress = current.queue.teacher;
-      if (!progress) return { error: 'teacher_turn_failed' } as const;
-      const context = teacherContext(
-        cursor,
+      const progress = current.teacher;
+      if (!progress) return { error: 'teacher_turn_failed' as const };
+      const context = buildTeacherContext(
         current,
         { ...entry, choice: optionId !== undefined },
         progress,
@@ -146,20 +149,25 @@ export function createTeacherFallback(
       const signal = effortSignal(context.input);
       const firstLowEffort = signal === 'low' && progress.lowEffortStreak === 0;
       const plan = unavailableTurn(context, !firstLowEffort, firstLowEffort);
-      if (!plan.ok) return { error: 'teacher_turn_failed' } as const;
-      const script = {
+      if (!plan.ok) return { error: 'teacher_turn_failed' as const };
+      const script: LessonScript = {
         keypoints: plan.keypoints,
         actions: [...context.played, ...plan.actions],
       };
-      if (!validateLessonScript(script)) return { error: 'teacher_turn_failed' } as const;
-      current.queue.script = script;
-      current.queue.askStep = null;
-      current.queue.teacher = plan.progress;
-      cursor.transition(current, plan.initialState);
-      store.save(current);
-      cursor.record(current, entry);
-      traceOffline(current, 'teacher_model_unavailable_fallback', 0);
-      return { ok: true as const, ...cursor.keypoints(current) };
+      if (!validateLessonScript(script)) return { error: 'teacher_turn_failed' as const };
+      const decision = decideSession(current.id, current, {
+        type: 'commit_teacher_answer',
+        generation: current.generation,
+        ask_step_id: entry.ask_step_id,
+        text: entry.text,
+        script,
+        teacher: plan.progress,
+        initialState: plan.initialState,
+      });
+      if (!decision.ok) return { error: decision.error };
+      const updated = store.appendEvents(current.id, decision.events);
+      traceOffline(updated, 'teacher_model_unavailable_fallback', 0);
+      return { ok: true as const, ...projectOptionalSessionKeypoints(updated) };
     });
   }
 

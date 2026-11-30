@@ -24,6 +24,11 @@ export {
   generateGraph,
 } from './graph-generator.js';
 export {
+  type CopperplateDiagramSpec,
+  CopperplateDiagramSpecSchema,
+  compileCopperplateDiagram,
+} from './graph-ir.js';
+export {
   type Foundation,
   type FoundationStep,
   type GoalStep,
@@ -111,6 +116,24 @@ export {
   validateActions,
   validateBlueprint,
 } from './protocol.js';
+export {
+  applySessionEvent,
+  decideSession,
+  projectOptionalSessionKeypoints,
+  projectPlayedActions,
+  projectSessionSnapshot,
+  projectSessionTrace,
+  reduceSession,
+  SESSION_EVENT_VERSION,
+  type SessionAggregate,
+  type SessionCommand,
+  type SessionCreatedPayload,
+  type SessionDecision,
+  type SessionError,
+  type SessionEvent,
+  type SessionResumeReceipt,
+  type SessionScriptUpdatedPayload,
+} from './session-events.js';
 export type {
   InterruptIntent,
   LessonEnd,

@@ -115,7 +115,7 @@ test('a rejected whole turn is retried before any drawing request can run', asyn
   assert.equal(faux.state.callCount, 2);
 });
 
-test('an exact mark takes precedence over a diagram so the played action is visibly highlightable', async () => {
+test('an explicit diagram takes precedence over highlight so graph requests are never silently dropped', async () => {
   const faux = localFaux();
   faux.setResponses([
     fauxResult({ ...graphTurn, panels: [{ ...graphTurn.panels[0], highlight: '底边' }] }),
@@ -130,9 +130,10 @@ test('an exact mark takes precedence over a diagram so the played action is visi
     },
   })(context, []);
   assert.ok(planned.ok);
-  const [board, mark] = planned.actions;
-  assert.ok(board.type === 'board' && mark.type === 'highlight');
-  assert.equal(mark.card_id, board.card_id);
-  assert.ok(board.content.includes(mark.target_text));
-  assert.equal(illustrations, 0);
+  assert.equal(planned.actions[0].type, 'graph');
+  assert.equal(
+    planned.actions.some(({ type }) => type === 'highlight'),
+    false,
+  );
+  assert.equal(illustrations, 1);
 });
