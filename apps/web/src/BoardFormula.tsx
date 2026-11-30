@@ -17,7 +17,7 @@ export function BoardFormula({ formula }: { formula: string }) {
   return (
     <div
       ref={container}
-      className="mt-3.5 overflow-x-auto border-y border-border px-2 py-2 text-center text-sm text-ink"
+      className="mt-3.5 overflow-x-auto rounded-xl border border-border-faint bg-surface/80 px-3 py-2.5 text-center text-sm text-ink"
     />
   );
 }

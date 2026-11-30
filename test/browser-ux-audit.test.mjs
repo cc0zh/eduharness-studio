@@ -58,7 +58,7 @@ async function openDemo(page) {
 }
 
 async function expectAsk(page, question) {
-  await page.getByText(question).waitFor({ timeout: 30_000 });
+  await page.locator('[data-ask-card]').getByText(question).waitFor({ timeout: 30_000 });
   await page.waitForFunction(() => document.activeElement?.id === 'class-answer');
   assert.equal(await page.getByRole('textbox', { name: '打断插话' }).count(), 0);
   assert.equal(await page.getByRole('button', { name: '插话', exact: true }).count(), 0);
@@ -165,7 +165,7 @@ test('UX audit: responsive interruption, board columns and offline expectations'
     const after = await figureGeometry(graph);
     assert.ok(after.left > before.left && after.fits, JSON.stringify(after));
     assert.equal(await question.isVisible(), true);
-    assert.equal(await mobile.getByRole('button', { name: '下一页' }).isDisabled(), true);
+    assert.equal(await mobile.locator('[data-persistent-board="true"]').isVisible(), true);
     console.log(
       `390×844: sideways board scroll ${before.left}px → ${after.left}px; right-hand figure fits`,
     );

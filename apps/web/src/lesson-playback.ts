@@ -1,4 +1,4 @@
-import type { Action, LessonRecord } from '@eduharness-studio/engine';
+import type { Action, LessonRecord, TeachingStage } from '@eduharness-studio/engine';
 
 export function recordKey(record: LessonRecord) {
   switch (record.kind) {
@@ -41,9 +41,15 @@ function blankPage(id: string, title: string): BoardPage {
   return { id, title, cards: [], columns: 1, stepIds: [], cardIds: [] };
 }
 
-export function projectBoard(actions: readonly Action[]): BoardPage[] {
+export interface BoardProjection {
+  pages: BoardPage[];
+  droppedHighlights: number;
+}
+
+export function projectPersistentBoard(actions: readonly Action[]): BoardProjection {
   let page = blankPage('opening', '白板课堂');
   const pages = [page];
+  let droppedHighlights = 0;
   for (const action of actions) {
     if (action.type === 'board' || action.type === 'graph' || action.type === 'ask') {
       page.cardIds.push(action.card_id);
@@ -57,19 +63,170 @@ export function projectBoard(actions: readonly Action[]): BoardPage[] {
       page.columns = Math.max(page.columns, action.column);
       page.cards.push({ action, marks: [] });
     } else if (action.type === 'highlight') {
-      const card = pages
-        .flatMap(({ cards }) => cards)
-        .find(({ action: cardAction }) => cardAction.card_id === action.card_id);
-      if (card)
-        card.marks.push({
+      const allCards = pages.flatMap(({ cards }) => cards);
+      const exact = allCards.find(
+        ({ action: cardAction }) =>
+          cardAction.card_id === action.card_id &&
+          cardAction.type === 'board' &&
+          cardAction.content.includes(action.target_text),
+      );
+      const nearest =
+        exact ??
+        [...allCards]
+          .reverse()
+          .find(
+            ({ action: cardAction }) =>
+              cardAction.type === 'board' && cardAction.content.includes(action.target_text),
+          ) ??
+        allCards.find(({ action: cardAction }) => cardAction.card_id === action.card_id);
+      if (nearest) {
+        nearest.marks.push({
           step_id: action.step_id,
           target: action.target_text,
           style: action.style,
         });
+      } else {
+        droppedHighlights += 1;
+      }
     }
     page.stepIds.push(action.step_id);
   }
-  return pages;
+  return { pages, droppedHighlights };
+}
+
+export function projectBoard(actions: readonly Action[]): BoardPage[] {
+  return projectPersistentBoard(actions).pages;
+}
+
+export interface DialogueVisualRef {
+  cardId: string;
+  kind: 'board' | 'graph';
+  title: string;
+  stepId: number;
+}
+
+export type DialogueFeedItem =
+  | {
+      id: string;
+      role: 'teacher';
+      stage?: TeachingStage;
+      lines: { stepId: number; text: string; checkpoint?: 'verify' }[];
+      visuals: DialogueVisualRef[];
+      ask?: Extract<Action, { type: 'ask' }>;
+      stepIds: number[];
+    }
+  | {
+      id: string;
+      role: 'learner';
+      text: string;
+      interrupted?: boolean;
+      stepId: number;
+    };
+
+/**
+ * Project acknowledged played actions and learner records into a chronological 1v1 dialogue feed.
+ * Strictly honors the last_played_step_id boundary (never reads queued unplayed actions).
+ */
+export function projectDialogueFeed(
+  played: readonly Action[],
+  records: readonly LessonRecord[],
+): DialogueFeedItem[] {
+  const answersByAskStep = new Map<number, Extract<LessonRecord, { kind: 'answer' }>>();
+  const interruptsByAfterStep = new Map<number, Extract<LessonRecord, { kind: 'interrupt' }>[]>();
+  for (const record of records) {
+    if (record.kind === 'answer') {
+      answersByAskStep.set(record.ask_step_id, record);
+    } else if (record.kind === 'interrupt') {
+      const bucket = interruptsByAfterStep.get(record.last_played_step_id) ?? [];
+      bucket.push(record);
+      interruptsByAfterStep.set(record.last_played_step_id, bucket);
+    }
+  }
+
+  const items: DialogueFeedItem[] = [];
+  let current: Extract<DialogueFeedItem, { role: 'teacher' }> | undefined;
+
+  const flushTeacher = () => {
+    if (
+      current &&
+      (current.lines.length > 0 || current.visuals.length > 0 || current.ask !== undefined)
+    ) {
+      items.push(current);
+    }
+    current = undefined;
+  };
+
+  const ensureTeacher = (stage?: TeachingStage) => {
+    if (!current) {
+      current = {
+        id: '',
+        role: 'teacher',
+        stage,
+        lines: [],
+        visuals: [],
+        stepIds: [],
+      };
+    } else if (stage && !current.stage) {
+      current.stage = stage;
+    }
+    return current;
+  };
+
+  const pushInterruptsAt = (stepId: number) => {
+    const interrupts = interruptsByAfterStep.get(stepId);
+    if (!interrupts?.length) return;
+    flushTeacher();
+    for (const entry of interrupts) {
+      items.push({
+        id: `learner-int-${entry.generation}-${entry.last_played_step_id}`,
+        role: 'learner',
+        text: entry.text,
+        interrupted: true,
+        stepId: entry.last_played_step_id,
+      });
+    }
+    interruptsByAfterStep.delete(stepId);
+  };
+
+  pushInterruptsAt(0);
+
+  for (const action of played) {
+    if (action.type === 'speak') {
+      const turn = ensureTeacher(action.stage);
+      if (!turn.id) turn.id = `teacher-${action.step_id}`;
+      turn.lines.push({ stepId: action.step_id, text: action.text, checkpoint: action.checkpoint });
+      turn.stepIds.push(action.step_id);
+    } else if (action.type === 'board' || action.type === 'graph') {
+      const turn = ensureTeacher(action.stage);
+      if (!turn.id) turn.id = `teacher-${action.step_id}`;
+      turn.visuals.push({
+        cardId: action.card_id,
+        kind: action.type,
+        title: action.title ?? (action.type === 'graph' ? '示意图' : '板书'),
+        stepId: action.step_id,
+      });
+      turn.stepIds.push(action.step_id);
+    } else if (action.type === 'ask') {
+      const turn = ensureTeacher(action.stage);
+      if (!turn.id) turn.id = `teacher-${action.step_id}`;
+      turn.ask = action;
+      turn.stepIds.push(action.step_id);
+      flushTeacher();
+      const answer = answersByAskStep.get(action.step_id);
+      if (answer) {
+        items.push({
+          id: `learner-ans-${answer.ask_step_id}`,
+          role: 'learner',
+          text: answer.text,
+          stepId: answer.ask_step_id,
+        });
+      }
+    }
+    pushInterruptsAt(action.step_id);
+  }
+
+  flushTeacher();
+  return items;
 }
 
 // Returns a zero-based page index. Step anchors cover every beat; card anchors also include ask cards.
