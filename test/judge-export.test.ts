@@ -116,7 +116,7 @@ test('real HTTP demo + faux lesson batch: X-Ray parity, confirmed playback only,
     response({
       ...lessonDraft({
         ...opening,
-        next_ask: { prompt: '五块怎样配对？', options: ['两对加一块', '恰好两对'] },
+        ask: '五块怎样配对？',
       }),
       basis: {
         objective: '用桌上的物件进行配对。',
@@ -124,28 +124,30 @@ test('real HTTP demo + faux lesson batch: X-Ray parity, confirmed playback only,
       },
     }),
     response({
-      diagnosis: { status: 'clarifying', summary: '先保留方法。', strategy: '换数量迁移。' },
-      panels: [
-        { title: '换成七块', content: '把物件数改成七块。', formula: String.raw`7=2\times3+1` },
-      ],
-      next_ask: { prompt: '七块分组后剩几块？为什么？', transfer: true },
+      stage: 'we_do',
+      say: ['我们把物件数改成七块再试一次。'],
+      board: {
+        title: '换成七块',
+        content: '把物件数改成七块。',
+        formula: String.raw`7=2\times3+1`,
+      },
+      ask: '七块分组后剩几块？为什么？',
     }),
     response({
-      diagnosis: { status: 'mastered', summary: '能解释落单。', strategy: '比较下一种数量。' },
-      resolution: {
-        text: '你用配对解释了没有伙伴的那块。',
+      stage: 'you_do',
+      say: ['你用配对解释了没有伙伴的那块。'],
+      verified_keypoint: {
         conclusion: '七块组成三对，再余一块。',
       },
-      panels: [{ title: futureTitle, content: '这是尚未上屏的检查。' }],
-      next_ask: { prompt: '补上一块会怎样？' },
+      board: { title: futureTitle, content: '这是尚未上屏的检查。' },
+      ask: '补上一块会怎样？',
     }),
   ]);
   const course = await studio.generate('奇偶性');
   const faux = await studio.start(course.id);
   const stream = await faux.open();
-  const choice = await stream.toAsk();
-  assert.ok(choice.mode === 'choice' && choice.options?.[0]);
-  assert.equal((await faux.answer(choice, { option_id: choice.options[0].id })).ok, true);
+  const firstAsk = await stream.toAsk();
+  assert.equal((await faux.answer(firstAsk, { text: '两对加一块' })).ok, true);
   const transfer = await stream.toAsk();
   assert.equal(
     (await faux.answer(transfer, { text: '三个两两配对用掉六块，剩下一块没有同伴。' })).ok,
@@ -203,7 +205,20 @@ test('real HTTP demo + faux lesson batch: X-Ray parity, confirmed playback only,
     fauxCell.transcript[0].text,
     /奇偶性[\s\S]+五块积木[\s\S]+能用配对说明落单。[\s\S]+用桌上的物件进行配对。/,
   );
-  assert.match(fauxCell.transcript.at(-1)?.text ?? '', /\[过关\] 七块组成三对，再余一块。/);
+  assert.equal(fauxCell.transcript.at(-1)?.text, '你用配对解释了没有伙伴的那块。');
+  assert.deepEqual(
+    fauxCell.transcript.map(({ role, stage }) => [role, stage]),
+    [
+      ['learner', 'i_do'],
+      ['teacher', 'i_do'],
+      ['learner', 'we_do'],
+      ['teacher', 'we_do'],
+      ['learner', 'you_do'],
+      ['teacher', 'you_do'],
+    ],
+  );
+  assert.ok(demoCell.transcript.every((msg) => !('stage' in msg)));
+  assert.doesNotMatch(JSON.stringify(fauxCell.transcript), /\[过关\]|\[要点过关\]|\[要点未验证\]/);
   assert.deepEqual(
     batch.manifest.sessions.map(({ sessionId, last_played_step_id }) => [
       sessionId,

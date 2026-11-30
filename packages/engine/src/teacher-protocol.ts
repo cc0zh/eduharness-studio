@@ -1,5 +1,5 @@
 import { type Static, Type } from '@sinclair/typebox';
-import type { Action, Keypoint } from './protocol.js';
+import type { Action, Keypoint, TeachingStage } from './protocol.js';
 import type { TeachingState } from './state.js';
 
 const strict = { additionalProperties: false };
@@ -50,14 +50,21 @@ export const LessonBasisSchema = Type.Object(
 );
 export type LessonBasis = Static<typeof LessonBasisSchema>;
 
+export interface TeacherSilentDrops {
+  highlight?: number;
+  unverifiedKeypoint?: number;
+}
+
 export interface TeacherTurnTrace {
   generation: number;
   step_id: number;
   trigger: 'opening' | 'answer' | 'interrupt';
+  stage?: TeachingStage;
   diagnosis?: TeacherDiagnosis;
   inserted?: { id: string; title: string; before: string };
   unverified?: string;
   unverifiedStepId?: number;
+  silentDrops?: TeacherSilentDrops;
   guardrails: { attempt: number; reasons: string[] }[];
   outcome: 'accepted' | 'rejected';
 }
@@ -73,6 +80,7 @@ export interface TeacherProgress {
   highWater: number;
   // Keep the stored property name: this reserves retired card AND page IDs.
   truncatedCardIds: string[];
+  turnCount?: number;
 }
 
 export interface TeacherTurnContext {
@@ -95,13 +103,14 @@ export const normalizeReply = (text: string) =>
     .replace(/\s*[。.！!？?]+\s*$/, '');
 
 const noAnswer =
-  /^(?:(?:我)?(?:不知道|不清楚|不确定|拿不准|没想好|不懂|不会(?:做(?:这(?:道)?题)?)?)|(?:i )?(?:do not know|don['’]t know)|(?:i am |i'm )?not sure)$/;
+  /^(?:(?:我)?(?:不知道|不清楚|不确定|拿不准|没想好|不懂|没听?懂|看不懂|卡住了|没思路|不会(?:做(?:这(?:道)?题)?)?)|(?:i )?(?:do not know|don['’]t know)|(?:i am |i'm )?(?:not sure|stuck|confused))$/;
 const answerRequest =
   /^(?:(?:请|能不能|能|可以)?给(?:我)?(?:点|个|一点|一个)?提示(?:吧|吗)?|(?:老师\s*)?(?:请|能不能|能|可以)?(?:直接)?(?:告诉我|给我|说出|说|讲)(?:一下)?(?:正确)?答案(?:吧|吗)?|(?:求|要)(?:正确)?答案|(?:please |just )?tell me the answer)$/;
 const acknowledgement =
   /^(?:老师|好(?:的|吧)?|ok(?:ay)?|行|可以|收到|(?:我)?(?:知道|懂|明白|理解)了|是的|对的|没错)$/;
 const perfunctory =
   /^(?:继续(?:吧)?|直接讲(?:吧)?|嗯+|随便(?:吧)?|(?:我)?懒得(?:算|想|看|做|写|答|理|管)(?:了)?|(?:我)?不想(?:算|想|做|答)(?:了)?|continue|go on)$/;
+const stuckHint = /(?:没听?懂|看不懂|完全不懂|卡住了|没思路|不会做|太难了|蒙了|一头雾水)/;
 
 const splitReplyClauses = (text: string) =>
   text
@@ -146,6 +155,16 @@ export function effortSignal(input: TeacherInput): 'skip' | 'low' | undefined {
     return 'low';
   }
   return undefined;
+}
+
+/** True when the learner is explicitly stuck, asking for the answer, or replying perfunctorily. */
+export function isStuckOrLowEffort(input: TeacherInput): boolean {
+  if (input.kind === 'opening') return false;
+  if (effortSignal(input) !== undefined) return true;
+  if (input.kind === 'answer' && input.choice) return false;
+  const text = normalizeReply(input.text);
+  if (!text) return true;
+  return noSubstantiveAnswer(text, false) || stuckHint.test(text);
 }
 
 export function teacherAnswerEvidence({ input, state, played }: TeacherTurnContext) {

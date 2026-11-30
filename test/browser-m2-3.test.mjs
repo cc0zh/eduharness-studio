@@ -104,6 +104,10 @@ test('M2-3 Chromium: loopback curriculum, lazy unlock, persistence and authorita
   const sessionId = await page.locator('[data-session-id]').getAttribute('data-session-id');
   await page.getByRole('button', { name: '暂停', exact: true }).click();
   await stepToAsk(page);
+  await page.locator('[data-ask-card] textarea').fill('我没懂');
+  await page.getByRole('button', { name: '提交回答' }).click();
+  await page.locator('[data-ask-card]').waitFor({ state: 'hidden' });
+  await stepToAsk(page);
   const [submission] = await Promise.all([
     page.waitForRequest(
       (request) =>

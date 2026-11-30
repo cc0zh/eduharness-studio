@@ -1,13 +1,13 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { projectPlayedDialogue } from '@eduharness-studio/engine';
-import { afterSkip, lessonDraft, makeFixture, startAtAsk } from './teacher-test-support.js';
+import { lessonDraft, makeFixture, startAtAsk } from './teacher-test-support.js';
 
 const recapLine = '这段原计划回顾还没有上屏。';
 const closingLine = '只根据已确认的结论收尾。';
 
 for (const mode of ['natural', 'interrupt', 'offline'] as const) {
-  test(`final resolution and its recap finish correctly via ${mode}`, async (t) => {
+  test(`final verified closing and its recap finish correctly via ${mode}`, async (t) => {
     const { faux, store, structured, start } = makeFixture(t);
     faux.setResponses([structured(lessonDraft())]);
     const live = await startAtAsk(store, start);
@@ -30,34 +30,33 @@ for (const mode of ['natural', 'interrupt', 'offline'] as const) {
       throw new Error('Expected an acknowledged ask');
     }
 
-    faux.setResponses([structured(afterSkip)]);
-    assert.ok(
-      'ok' in (await store.answer(id, { generation, ask_step_id: live.ask.step_id, text: '跳过' })),
-    );
-    const nextAsk = untilAsk();
+    // Verify first keypoint in you_do
     faux.setResponses([
       structured({
-        diagnosis: { status: 'clarifying', summary: '已有初步理解。', strategy: '换数字检查。' },
-        panels: [{ title: '配对', content: '先检查另一组积木。' }],
-        next_ask: { prompt: '八块可以分成几对？', transfer: true },
+        stage: 'you_do',
+        say: ['五块确实剩一块，抓得很准。', '再看八块积木。'],
+        verified_keypoint: { conclusion: '五块两两配对剩一块。' },
+        ask: '八块可以分成几对？',
       }),
     ]);
     assert.ok(
       'ok' in
         (await store.answer(id, {
           generation,
-          ask_step_id: nextAsk.step_id,
-          text: '六块能摆三组。',
+          ask_step_id: live.ask.step_id,
+          text: '两对剩一块。',
         })),
     );
     const verify = untilAsk();
-    assert.equal(verify.checkpoint, 'verify');
 
+    // Verify second (final) keypoint and close with recap board
     faux.setResponses([
       structured({
-        diagnosis: { status: 'mastered', summary: '迁移正确。', strategy: '课堂收尾。' },
-        resolution: { text: '四组正好配完。', conclusion: '每组两块，八块能分四组。' },
-        panels: [{ title: '回顾', content: recapLine }],
+        stage: 'you_do',
+        say: ['四组正好配完。'],
+        verified_keypoint: { conclusion: '每组两块，八块能分四组。' },
+        board: { title: '回顾', content: recapLine },
+        done: true,
       }),
     ]);
     assert.ok(
@@ -85,12 +84,10 @@ for (const mode of ['natural', 'interrupt', 'offline'] as const) {
       else
         faux.setResponses([
           structured({
-            diagnosis: {
-              status: 'clarifying',
-              summary: '回答回顾问题。',
-              strategy: '保留已证实结论。',
-            },
-            panels: [{ title: '收尾', content: closingLine }],
+            stage: 'you_do',
+            say: [closingLine],
+            board: { title: '收尾', content: closingLine },
+            done: true,
           }),
         ]);
       const resumed = await store.interrupt(id, {
@@ -123,7 +120,14 @@ for (const mode of ['natural', 'interrupt', 'offline'] as const) {
     const projected = projectPlayedDialogue(complete.playedActions, complete.records)
       .turns.map(({ text }) => text)
       .join('\n');
-    assert.match(projected, /每组两块，八块能分四组/);
+    assert.ok(
+      complete.playedActions.some(
+        (action) =>
+          action.type === 'keypoint_complete' && action.summary === '每组两块，八块能分四组。',
+      ),
+    );
+    assert.match(projected, /四组正好配完。/);
+    assert.doesNotMatch(projected, /\[过关\]|\[要点过关\]|\[要点未验证\]/);
     assert.equal(projected.includes(recapLine), mode === 'natural');
     assert.equal(projected.includes(closingLine), mode === 'interrupt');
   });

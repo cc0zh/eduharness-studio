@@ -111,29 +111,30 @@ test('M2-2b Chromium: loopback BYOK, native calc_verify tool cycle, guardrails a
   assert.deepEqual(openingTool.input, { expression: '2 + 3', format: 'decimal' });
   assert.deepEqual(openingTool.result, { ok: true, value: 5, text: '5', approximate: false });
   assert.ok(Number.isFinite(openingTool.durationMs) && openingTool.durationMs >= 0);
-  assert.ok(trace.teacherTurns.some(({ diagnosis }) => diagnosis?.status === 'opening'));
+  assert.ok(
+    trace.teacherTurns.some(({ trigger, stage }) => trigger === 'opening' && stage === 'i_do'),
+  );
   assert.ok(trace.transitions.length > 0, 'TeachingState transitions were not recorded');
   await screenshot(page, '03-xray-tool-span-and-opening-diagnosis.png');
 
   const firstAsk = page.locator(askCard);
-  await firstAsk.getByRole('button', { name: '5 个', exact: true }).click();
+  await firstAsk.getByRole('textbox').fill('5 个');
+  await firstAsk.getByRole('button', { name: '提交回答', exact: true }).click();
   await firstAsk.waitFor({ state: 'hidden' });
-  await pause(page);
   await handoff(page);
   trace = await xray(page, url, active.session_id);
   assert.ok(
     trace.teacherTurns.some(({ guardrails }) =>
       guardrails.some(({ reasons }) =>
-        reasons.some((reason) => reason.includes('$.resolution: unexpected field')),
+        reasons.some((reason) => reason.includes('$.choices: unexpected field')),
       ),
     ),
-    'Expected the ordinary-answer schema to reject a premature resolution',
+    'Expected the ordinary-answer schema to reject unpermitted choices',
   );
 
   await page.getByRole('switch', { name: 'Agent X-Ray' }).click();
   const drawer = page.getByRole('dialog', { name: 'Agent X-Ray' });
   await drawer.getByRole('tab', { name: '公开对话投影与追踪' }).click();
-  await drawer.getByText('opening', { exact: true }).waitFor();
   await drawer.getByText('护栏拦截与重试', { exact: true }).waitFor();
   const span = drawer.locator('[data-span-kind="tool"]');
   await span.getByText('calc_verify · 安全计算').waitFor();

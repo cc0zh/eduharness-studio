@@ -24,7 +24,7 @@ function playbackSnapshot(page) {
     generation: Number(root.dataset.generation),
     played: Number(root.dataset.playedStep),
     action: root.dataset.playedAction,
-    page: root.querySelector('[data-board-page]')?.dataset.boardPage,
+    page: [...root.querySelectorAll('[data-board-page]')].at(-1)?.dataset.boardPage,
     cards: [...root.querySelectorAll('[data-board-card]')].map((card) => card.dataset.boardCard),
   }));
 }
@@ -112,6 +112,7 @@ test('M1 browser: replay, learner inputs, persistence, X-Ray scoring and cross-p
   assert.equal((await playbackSnapshot(page)).played, paused);
   assert.equal((await step(page)).played, paused + 1);
   await stepToAsk(page);
+  await page.locator('[data-board-page="opening"]').waitFor();
   assert.equal((await playbackSnapshot(page)).page, 'opening');
   await page.locator('[data-graph="true"]').waitFor();
   await answer(page, '我会看琥珀色，因为分子是贴标且报警的 8 件，分母是 8+18 件报警包裹。');
@@ -120,10 +121,8 @@ test('M1 browser: replay, learner inputs, persistence, X-Ray scoring and cross-p
   await answer(page, '不一定，因为两道题的分母分别是报警组和贴标组。');
   await stepToAsk(page);
   assert.equal((await playbackSnapshot(page)).page, 'base-rate');
-  await page.getByRole('button', { name: '上一页' }).click();
-  assert.equal((await playbackSnapshot(page)).page, 'opening');
-  await page.getByRole('button', { name: '下一页' }).click();
-  assert.equal((await playbackSnapshot(page)).page, 'base-rate');
+  assert.equal(await page.locator('[data-board-page="opening"]').isVisible(), true);
+  assert.equal(await page.locator('[data-board-page="base-rate"]').isVisible(), true);
   await answer(page, '我用 16 除以 32 得一半，因为报警组里两种包裹各有 16 件。');
 
   const cut = await playbackSnapshot(page);
@@ -277,19 +276,14 @@ test('M1 browser: replay, learner inputs, persistence, X-Ray scoring and cross-p
   await screenshot(page, '07-record-evidence.png');
   await records.getByRole('button', { name: '收起抽屉' }).click();
 
-  await page.getByRole('button', { name: '下一页' }).click();
-  assert.equal((await playbackSnapshot(page)).page, 'base-rate');
   await page.getByRole('button', { name: '课堂记录', exact: true }).click();
   const oldSubtitle = records
     .locator('[data-record-kind="subtitle"]')
     .filter({ hasText: '检验的方法是读条件线右侧' });
   await oldSubtitle.getByRole('button', { name: '#5', exact: true }).click();
   await records.getByRole('button', { name: '收起抽屉' }).click();
-  assert.equal((await playbackSnapshot(page)).page, 'opening');
   await page.locator('[data-board-card="bayes-rule"][data-evidence-selected="true"]').waitFor();
   await caption.getByText(/检验的方法是读条件线右侧/).waitFor();
-  // Restore the automatic latest page preference before the X-Ray-off assertion.
-  await page.getByRole('button', { name: '下一页' }).click();
   console.log(
     'M1 record evidence [#5]/step 17: a multi-page turn returns to the clicked subtitle’s own page',
   );
@@ -326,6 +320,7 @@ test('M1 browser: replay, learner inputs, persistence, X-Ray scoring and cross-p
     const active = document.querySelector('[data-session-id]')?.dataset.sessionId;
     return active && active !== id;
   }, before.id);
+  await page.locator('[data-board-page="opening"]').waitFor();
   assert.equal((await playbackSnapshot(page)).page, 'opening');
   await intake(page, url);
   console.log(

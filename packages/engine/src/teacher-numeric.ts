@@ -2,7 +2,7 @@ import { type CalcVerifyResult, calcVerify } from './calc-verify.js';
 import { isCalcFunction } from './calc-verify-math.js';
 import type { CopperplateDiagramSpec } from './graph-ir.js';
 import type { TeacherCalculation } from './teacher-prompt.js';
-import type { TeacherPanel, TeacherTurnOutput } from './teacher-semantics.js';
+import type { TeacherBoardDraft, TeacherTurnOutput } from './teacher-semantics.js';
 
 // ---------------------------------------------------------------------------
 // Computed-Value Bindings Resolution + Full-Text Arithmetic Audit Fallback
@@ -18,10 +18,10 @@ interface BoundValue {
   value: number;
 }
 
-export interface ResolvedTeacherPanel extends Omit<TeacherPanel, 'bindings'> {}
+export interface ResolvedTeacherBoard extends Omit<TeacherBoardDraft, 'bindings'> {}
 
-export interface ResolvedTeacherTurn extends Omit<TeacherTurnOutput, 'panels'> {
-  panels: ResolvedTeacherPanel[];
+export interface ResolvedTeacherTurn extends Omit<TeacherTurnOutput, 'board'> {
+  board?: ResolvedTeacherBoard;
 }
 
 function formulaAtom(value: string) {
@@ -91,257 +91,236 @@ function evaluateExact(expression: string, format?: 'decimal' | 'fraction') {
 }
 
 /**
- * Resolve optional `bindings` into prose, formula, voiceover, and diagram.spec.
+ * Resolve optional `board.bindings` into board prose, formula, `say[]`, and `diagram.spec`.
  * When a turn declares no bindings at all (e.g. non-math coding/prompting courses),
  * literal `{{...}}` braces in prose are left untouched instead of triggering false rejections.
  */
 export function bindTeacherNumbers(scene: TeacherTurnOutput) {
   const reasons = new Set<string>();
-  const inherited = new Map<string, BoundValue>();
-  const ambiguous = new Set<string>();
+  const values = new Map<string, BoundValue>();
+  const declared = new Set<string>();
 
-  const panels: ResolvedTeacherPanel[] = scene.panels.map(({ bindings, ...panel }, index) => {
-    const path = `$.panels[${index}]`;
-    const values = new Map<string, BoundValue>();
-    const declared = new Set<string>();
-
-    const resolve = (key: string): BoundValue | undefined => {
-      const local = values.get(key);
-      if (local !== undefined) return local;
-      return ambiguous.has(key) ? undefined : inherited.get(key);
-    };
-
-    const registerBinding = (key: string, bound: BoundValue, at: string) => {
-      if (declared.has(key)) {
-        reasons.add(`numeric binding at ${at}: duplicate key in this panel`);
-        return;
-      }
-      declared.add(key);
-      values.set(key, bound);
-    };
-
-    const substituteExpr = (raw: string, at: string): string | undefined => {
-      const rendered = raw.replace(placeholder, (token, body: string) => {
-        const found = resolve(body.trim());
-        if (!found) return token;
-        return found.text.startsWith('-') || found.text.includes('/')
-          ? `(${found.text})`
-          : found.text;
-      });
-      if (rendered.includes('{{')) {
-        reasons.add(`numeric binding at ${at}: undeclared key or malformed template`);
-        return undefined;
-      }
-      return rendered;
-    };
-
-    // 1. Evaluate explicit bindings (supports referencing earlier bindings in order).
-    for (const [slot, { key, expression, format }] of (bindings ?? []).entries()) {
-      const at = `${path}.bindings[${slot}]`;
-      if (declared.has(key)) {
-        reasons.add(`numeric binding at ${at}.key: duplicate key in this panel`);
-        continue;
-      }
-      const resolvedExpr = substituteExpr(expression, `${at}.expression`);
-      if (resolvedExpr === undefined) continue;
-      const result = evaluateExact(resolvedExpr, format);
-      if (!result.ok) reasons.add(`numeric binding at ${at}.expression: ${result.error.message}`);
-      else if (result.approximate) {
-        reasons.add(`numeric binding at ${at}.expression: no exact result in the requested format`);
-      } else registerBinding(key, { text: result.text, value: result.value }, `${at}.key`);
-    }
-
-    const hasActiveBindings = declared.size > 0 || inherited.size > 0;
-    const inline = (
-      field: 'content' | 'formula' | 'voiceover' | 'other',
-      text: string,
-      at: string,
-      maxLen?: number,
-    ) => {
-      if (!hasActiveBindings) return text;
-      const rendered = text.replace(placeholder, (token, body: string) => {
-        const found = resolve(body.trim());
-        if (found !== undefined) return field === 'formula' ? formulaAtom(found.text) : found.text;
-        return token;
-      });
-      if (hasMalformedTemplate(field, rendered)) {
-        reasons.add(`numeric binding at ${at}: undeclared key or malformed template`);
-      }
-      if (maxLen !== undefined && rendered.length > maxLen) {
-        reasons.add(`numeric binding at ${at}: expansion is too long`);
-      }
-      return rendered;
-    };
-
-    // 4. Interpolate diagram description & CopperplateDiagramSpec with the same bindings.
-    const resolveDiagramSpec = (spec: CopperplateDiagramSpec): CopperplateDiagramSpec => {
-      const at = `${path}.diagram.spec`;
-      const caption =
-        spec.caption === undefined ? undefined : inline('other', spec.caption, `${at}.caption`);
-      switch (spec.kind) {
-        case 'structure':
-          return {
-            ...spec,
-            ...(caption === undefined ? {} : { caption }),
-            nodes: spec.nodes.map((node, ni) => ({
-              ...node,
-              label: inline('other', node.label, `${at}.nodes[${ni}].label`),
-              ...(node.sublabel === undefined
-                ? {}
-                : { sublabel: inline('other', node.sublabel, `${at}.nodes[${ni}].sublabel`) }),
-            })),
-            edges: spec.edges.map((edge, ei) => ({
-              ...edge,
-              ...(edge.label === undefined
-                ? {}
-                : { label: inline('other', edge.label, `${at}.edges[${ei}].label`) }),
-            })),
-          };
-        case 'distribution':
-          return {
-            ...spec,
-            ...(caption === undefined ? {} : { caption }),
-            items: spec.items.map((item, ii) => {
-              const itemAt = `${at}.items[${ii}]`;
-              let value = item.value;
-              let boundExpected: BoundValue | undefined;
-              let defaultDisplay: string | undefined;
-              if (item.value_binding !== undefined && item.value !== undefined) {
-                reasons.add(
-                  `numeric binding at ${itemAt}: specify either value_binding or value, not both`,
-                );
-              }
-              if (item.value_binding) {
-                const found = resolve(item.value_binding);
-                if (!found) {
-                  reasons.add(
-                    `numeric binding at ${itemAt}.value_binding: undeclared key ${item.value_binding}`,
-                  );
-                } else if (found.value < 0) {
-                  reasons.add(
-                    `numeric binding at ${itemAt}.value_binding: distribution value must be non-negative`,
-                  );
-                } else {
-                  value = found.value;
-                  boundExpected = found;
-                  defaultDisplay = `${found.text}${spec.unit ?? ''}`;
-                }
-              } else if (value === undefined) {
-                reasons.add(`numeric binding at ${itemAt}: requires value or value_binding`);
-              }
-              const resolvedDisplay =
-                item.display !== undefined
-                  ? inline('other', item.display, `${itemAt}.display`)
-                  : undefined;
-              if (resolvedDisplay !== undefined && (boundExpected || value !== undefined)) {
-                const expectedNum = boundExpected ? boundExpected.value : (value ?? 0);
-                const expectedLabel = boundExpected ? boundExpected.text : String(expectedNum);
-                const displayNumbers = [
-                  ...resolvedDisplay
-                    .normalize('NFKC')
-                    .replace(/(\d),(?=\d{3}(?!\d))/g, '$1')
-                    .matchAll(/[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?%?/gi),
-                ];
-                if (displayNumbers.length > 0) {
-                  const matchesExpected = (rawTok: string) => {
-                    const isPct = rawTok.endsWith('%');
-                    const expr = isPct ? `(${rawTok.slice(0, -1)}/100)` : rawTok;
-                    const parsed = calcVerify({ expression: expr, format: 'fraction' });
-                    if (!parsed.ok) return false;
-                    const tol = Math.max(Math.abs(expectedNum), 1) * 1e-6;
-                    if (Math.abs(parsed.value - expectedNum) <= tol) return true;
-                    // Allow e.g. value: 50 with display: "50%"
-                    if (isPct) {
-                      const rawVal = Number(rawTok.slice(0, -1));
-                      if (Number.isFinite(rawVal) && Math.abs(rawVal - expectedNum) <= tol) {
-                        return true;
-                      }
-                    }
-                    return false;
-                  };
-                  if (!displayNumbers.some((m) => matchesExpected(m[0]))) {
-                    reasons.add(
-                      `numeric consistency at ${itemAt}.display: "${short(resolvedDisplay)}" conflicts with ${boundExpected ? 'bound value' : 'value'} ${expectedLabel}`,
-                    );
-                  }
-                }
-              }
-              const { value_binding: _vb, ...rest } = item;
-              return {
-                ...rest,
-                label: inline('other', item.label, `${itemAt}.label`),
-                value: value ?? 0,
-                ...(resolvedDisplay !== undefined
-                  ? { display: resolvedDisplay }
-                  : defaultDisplay !== undefined
-                    ? { display: defaultDisplay }
-                    : {}),
-              };
-            }),
-          };
-        case 'geometry':
-          return {
-            ...spec,
-            ...(caption === undefined ? {} : { caption }),
-            points: spec.points.map((pt, pi) => ({
-              ...pt,
-              ...(pt.label === undefined
-                ? {}
-                : { label: inline('other', pt.label, `${at}.points[${pi}].label`) }),
-            })),
-            segments: spec.segments.map((seg, si) => ({
-              ...seg,
-              ...(seg.label === undefined
-                ? {}
-                : { label: inline('other', seg.label, `${at}.segments[${si}].label`) }),
-            })),
-          };
-      }
-    };
-
-    const formula =
-      panel.formula !== undefined
-        ? inline('formula', panel.formula, `${path}.formula`, 640)
-        : undefined;
-
-    const rendered: ResolvedTeacherPanel = {
-      ...panel,
-      content: inline('content', panel.content, `${path}.content`, 640),
-      ...(formula === undefined ? {} : { formula }),
-      ...(panel.highlight === undefined
-        ? {}
-        : { highlight: inline('other', panel.highlight, `${path}.highlight`) }),
-      ...(panel.voiceover === undefined
-        ? {}
-        : { voiceover: inline('voiceover', panel.voiceover, `${path}.voiceover`, 640) }),
-      ...(panel.diagram === undefined
-        ? {}
-        : {
-            diagram: {
-              ...panel.diagram,
-              description: inline(
-                'other',
-                panel.diagram.description,
-                `${path}.diagram.description`,
-              ),
-              ...(panel.diagram.spec === undefined
-                ? {}
-                : { spec: resolveDiagramSpec(panel.diagram.spec) }),
-            },
-          }),
-    };
-
-    for (const [key, bound] of values) {
-      const prior = inherited.get(key);
-      if (prior !== undefined && prior.text !== bound.text) ambiguous.add(key);
-      else inherited.set(key, bound);
+  const substituteExpr = (raw: string, at: string): string | undefined => {
+    const rendered = raw.replace(placeholder, (token, body: string) => {
+      const found = values.get(body.trim());
+      if (!found) return token;
+      return found.text.startsWith('-') || found.text.includes('/')
+        ? `(${found.text})`
+        : found.text;
+    });
+    if (rendered.includes('{{')) {
+      reasons.add(`numeric binding at ${at}: undeclared key or malformed template`);
+      return undefined;
     }
     return rendered;
-  });
+  };
+
+  const bindings = scene.board?.bindings ?? [];
+  for (const [slot, { key, expression, format }] of bindings.entries()) {
+    const at = `$.board.bindings[${slot}]`;
+    if (declared.has(key)) {
+      reasons.add(`numeric binding at ${at}.key: duplicate key in this board`);
+      continue;
+    }
+    const resolvedExpr = substituteExpr(expression, `${at}.expression`);
+    if (resolvedExpr === undefined) continue;
+    const result = evaluateExact(resolvedExpr, format);
+    if (!result.ok) reasons.add(`numeric binding at ${at}.expression: ${result.error.message}`);
+    else if (result.approximate) {
+      reasons.add(`numeric binding at ${at}.expression: no exact result in the requested format`);
+    } else {
+      declared.add(key);
+      values.set(key, { text: result.text, value: result.value });
+    }
+  }
+
+  const hasActiveBindings = declared.size > 0;
+  const inline = (
+    field: 'content' | 'formula' | 'voiceover' | 'other',
+    text: string,
+    at: string,
+    maxLen?: number,
+  ) => {
+    if (!hasActiveBindings) return text;
+    const rendered = text.replace(placeholder, (token, body: string) => {
+      const found = values.get(body.trim());
+      if (found !== undefined) return field === 'formula' ? formulaAtom(found.text) : found.text;
+      return token;
+    });
+    if (hasMalformedTemplate(field, rendered)) {
+      reasons.add(`numeric binding at ${at}: undeclared key or malformed template`);
+    }
+    if (maxLen !== undefined && rendered.length > maxLen) {
+      reasons.add(`numeric binding at ${at}: expansion is too long`);
+    }
+    return rendered;
+  };
+
+  const resolveDiagramSpec = (spec: CopperplateDiagramSpec): CopperplateDiagramSpec => {
+    const at = '$.diagram.spec';
+    const caption =
+      spec.caption === undefined ? undefined : inline('other', spec.caption, `${at}.caption`);
+    switch (spec.kind) {
+      case 'structure':
+        return {
+          ...spec,
+          ...(caption === undefined ? {} : { caption }),
+          nodes: spec.nodes.map((node, ni) => ({
+            ...node,
+            label: inline('other', node.label, `${at}.nodes[${ni}].label`),
+            ...(node.sublabel === undefined
+              ? {}
+              : { sublabel: inline('other', node.sublabel, `${at}.nodes[${ni}].sublabel`) }),
+          })),
+          edges: spec.edges.map((edge, ei) => ({
+            ...edge,
+            ...(edge.label === undefined
+              ? {}
+              : { label: inline('other', edge.label, `${at}.edges[${ei}].label`) }),
+          })),
+        };
+      case 'distribution':
+        return {
+          ...spec,
+          ...(caption === undefined ? {} : { caption }),
+          items: spec.items.map((item, ii) => {
+            const itemAt = `${at}.items[${ii}]`;
+            let value = item.value;
+            let boundExpected: BoundValue | undefined;
+            let defaultDisplay: string | undefined;
+            if (item.value_binding !== undefined && item.value !== undefined) {
+              reasons.add(
+                `numeric binding at ${itemAt}: specify either value_binding or value, not both`,
+              );
+            }
+            if (item.value_binding) {
+              const found = values.get(item.value_binding);
+              if (!found) {
+                reasons.add(
+                  `numeric binding at ${itemAt}.value_binding: undeclared key ${item.value_binding}`,
+                );
+              } else if (found.value < 0) {
+                reasons.add(
+                  `numeric binding at ${itemAt}.value_binding: distribution value must be non-negative`,
+                );
+              } else {
+                value = found.value;
+                boundExpected = found;
+                defaultDisplay = `${found.text}${spec.unit ?? ''}`;
+              }
+            } else if (value === undefined) {
+              reasons.add(`numeric binding at ${itemAt}: requires value or value_binding`);
+            }
+            const resolvedDisplay =
+              item.display !== undefined
+                ? inline('other', item.display, `${itemAt}.display`)
+                : undefined;
+            if (resolvedDisplay !== undefined && (boundExpected || value !== undefined)) {
+              const expectedNum = boundExpected ? boundExpected.value : (value ?? 0);
+              const expectedLabel = boundExpected ? boundExpected.text : String(expectedNum);
+              const displayNumbers = [
+                ...resolvedDisplay
+                  .normalize('NFKC')
+                  .replace(/(\d),(?=\d{3}(?!\d))/g, '$1')
+                  .matchAll(/[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?%?/gi),
+              ];
+              if (displayNumbers.length > 0) {
+                const matchesExpected = (rawTok: string) => {
+                  const isPct = rawTok.endsWith('%');
+                  const expr = isPct ? `(${rawTok.slice(0, -1)}/100)` : rawTok;
+                  const parsed = calcVerify({ expression: expr, format: 'fraction' });
+                  if (!parsed.ok) return false;
+                  const tol = Math.max(Math.abs(expectedNum), 1) * 1e-6;
+                  if (Math.abs(parsed.value - expectedNum) <= tol) return true;
+                  if (isPct) {
+                    const rawVal = Number(rawTok.slice(0, -1));
+                    if (Number.isFinite(rawVal) && Math.abs(rawVal - expectedNum) <= tol) {
+                      return true;
+                    }
+                  }
+                  return false;
+                };
+                if (!displayNumbers.some((m) => matchesExpected(m[0]))) {
+                  reasons.add(
+                    `numeric consistency at ${itemAt}.display: "${short(resolvedDisplay)}" conflicts with ${boundExpected ? 'bound value' : 'value'} ${expectedLabel}`,
+                  );
+                }
+              }
+            }
+            const { value_binding: _vb, ...rest } = item;
+            return {
+              ...rest,
+              label: inline('other', item.label, `${itemAt}.label`),
+              value: value ?? 0,
+              ...(resolvedDisplay !== undefined
+                ? { display: resolvedDisplay }
+                : defaultDisplay !== undefined
+                  ? { display: defaultDisplay }
+                  : {}),
+            };
+          }),
+        };
+      case 'geometry':
+        return {
+          ...spec,
+          ...(caption === undefined ? {} : { caption }),
+          points: spec.points.map((pt, pi) => ({
+            ...pt,
+            ...(pt.label === undefined
+              ? {}
+              : { label: inline('other', pt.label, `${at}.points[${pi}].label`) }),
+          })),
+          segments: spec.segments.map((seg, si) => ({
+            ...seg,
+            ...(seg.label === undefined
+              ? {}
+              : { label: inline('other', seg.label, `${at}.segments[${si}].label`) }),
+          })),
+        };
+    }
+  };
+
+  let board: ResolvedTeacherBoard | undefined;
+  if (scene.board) {
+    const { bindings: _b, ...rawBoard } = scene.board;
+    const formula =
+      rawBoard.formula !== undefined
+        ? inline('formula', rawBoard.formula, '$.board.formula', 640)
+        : undefined;
+    board = {
+      ...rawBoard,
+      content: inline('content', rawBoard.content, '$.board.content', 320),
+      ...(formula === undefined ? {} : { formula }),
+      ...(rawBoard.highlight === undefined
+        ? {}
+        : { highlight: inline('other', rawBoard.highlight, '$.board.highlight') }),
+    };
+  }
+
+  const say = scene.say.map((line, index) => inline('voiceover', line, `$.say[${index}]`, 480));
+
+  const diagram =
+    scene.diagram === undefined
+      ? undefined
+      : {
+          ...scene.diagram,
+          description: inline('other', scene.diagram.description, '$.diagram.description'),
+          ...(scene.diagram.spec === undefined
+            ? {}
+            : { spec: resolveDiagramSpec(scene.diagram.spec) }),
+        };
 
   return reasons.size
     ? { ok: false as const, reasons: [...reasons].slice(0, 8) }
-    : { ok: true as const, scene: { ...scene, panels } };
+    : {
+        ok: true as const,
+        scene: {
+          ...scene,
+          say,
+          ...(board === undefined ? {} : { board }),
+          ...(diagram === undefined ? {} : { diagram }),
+        } as ResolvedTeacherTurn,
+      };
 }
 
 // ---------------------------------------------------------------------------
@@ -444,7 +423,11 @@ function peelTex(source: string) {
 
 function mathText(source: string, markdown = false) {
   const text = markdown ? source.replace(/^[ \t]{0,3}(?:[-*+]|\d+[.)])[ \t]+/gm, '') : source;
-  const powers = text.replace(/[⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻]+/g, (digits) => `^(${digits.normalize('NFKC')})`);
+  // Isolate full-width Chinese commas unless both sides are full-width digits (e.g. "１２，０００"),
+  // so adjacent equations like "102，102/150" are never folded into 102102.
+  const powers = text
+    .replace(/(?<![０-９])，|，(?![０-９])/g, ', ')
+    .replace(/[⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻]+/g, (digits) => `^(${digits.normalize('NFKC')})`);
   return peelTex(powers.normalize('NFKC'))
     .replace(/−/g, '-')
     .replace(/[×·⋅]/g, '*')
@@ -477,7 +460,7 @@ function* clauses(source: string) {
       parentheses.push(Boolean(parentheses.at(-1) || (name && isCalcFunction(name))));
     }
     if (char === ')') parentheses.pop();
-    const separator = /[;。?,\n|≈≠✔✓]/.test(char) || (char === '!' && source[i + 1] !== '=');
+    const separator = /[;。?,、→\n|≈≠✔✓]/.test(char) || (char === '!' && source[i + 1] !== '=');
     if (!parentheses.length && separator) {
       yield clause;
       clause = '';
@@ -890,68 +873,64 @@ export function auditTeacherNumbers(
     }
   }
 
-  for (const [index, panel] of scene.panels.entries()) {
-    const path = `$.panels[${index}]`;
-    const formula = `${path}.formula`;
-    const panelFields: Field[] = [
-      [`${path}.title`, panel.title],
-      [`${path}.content`, panel.content],
-      [formula, panel.formula],
-      [`${path}.voiceover`, panel.voiceover],
-    ];
-    if (panel.diagram) {
-      panelFields.push([`${path}.diagram.description`, panel.diagram.description]);
-      const spec = panel.diagram.spec;
-      if (spec) {
-        const specPath = `${path}.diagram.spec`;
-        if (spec.caption) panelFields.push([`${specPath}.caption`, spec.caption]);
-        if (spec.kind === 'structure') {
-          // Audit each structure node/edge independently so distinct instances (e.g. id=1 vs id=2)
-          // do not trigger false cross-node claim conflicts while still catching arithmetic errors.
-          for (const [ni, node] of spec.nodes.entries()) {
-            const nodeFields: Field[] = [[`${specPath}.nodes[${ni}].label`, node.label]];
-            if (node.sublabel) {
-              nodeFields.push([`${specPath}.nodes[${ni}].sublabel`, node.sublabel]);
-            }
-            review(nodeFields);
+  const turnFields: Field[] = scene.say.map((line, index) => [`$.say[${index}]`, line]);
+  const formulaPath = scene.board?.formula ? '$.board.formula' : undefined;
+  if (scene.board) {
+    turnFields.push(
+      ['$.board.title', scene.board.title],
+      ['$.board.content', scene.board.content],
+      ['$.board.formula', scene.board.formula],
+    );
+  }
+  if (scene.diagram) {
+    turnFields.push(['$.diagram.description', scene.diagram.description]);
+    const spec = scene.diagram.spec;
+    if (spec) {
+      const specPath = '$.diagram.spec';
+      if (spec.caption) turnFields.push([`${specPath}.caption`, spec.caption]);
+      if (spec.kind === 'structure') {
+        for (const [ni, node] of spec.nodes.entries()) {
+          const nodeFields: Field[] = [[`${specPath}.nodes[${ni}].label`, node.label]];
+          if (node.sublabel) {
+            nodeFields.push([`${specPath}.nodes[${ni}].sublabel`, node.sublabel]);
           }
-          for (const [ei, edgeItem] of spec.edges.entries()) {
-            if (edgeItem.label) review([[`${specPath}.edges[${ei}].label`, edgeItem.label]]);
-          }
-        } else if (spec.kind === 'distribution') {
-          for (const [ii, item] of spec.items.entries()) {
-            panelFields.push([`${specPath}.items[${ii}].label`, item.label]);
-            if (item.display) panelFields.push([`${specPath}.items[${ii}].display`, item.display]);
-            if (claimName.test(item.label.trim())) {
-              const shown = item.display ?? (item.value !== undefined ? String(item.value) : '');
-              if (shown) {
-                panelFields.push([`${specPath}.items[${ii}]`, `${item.label.trim()} = ${shown}`]);
-              }
+          review(nodeFields);
+        }
+        for (const [ei, edgeItem] of spec.edges.entries()) {
+          if (edgeItem.label) review([[`${specPath}.edges[${ei}].label`, edgeItem.label]]);
+        }
+      } else if (spec.kind === 'distribution') {
+        for (const [ii, item] of spec.items.entries()) {
+          turnFields.push([`${specPath}.items[${ii}].label`, item.label]);
+          if (item.display) turnFields.push([`${specPath}.items[${ii}].display`, item.display]);
+          if (claimName.test(item.label.trim())) {
+            const shown = item.display ?? (item.value !== undefined ? String(item.value) : '');
+            if (shown) {
+              turnFields.push([`${specPath}.items[${ii}]`, `${item.label.trim()} = ${shown}`]);
             }
           }
-        } else if (spec.kind === 'geometry') {
-          for (const [pi, pt] of spec.points.entries()) {
-            if (pt.label) panelFields.push([`${specPath}.points[${pi}].label`, pt.label]);
-          }
-          for (const [si, seg] of spec.segments.entries()) {
-            if (seg.label) panelFields.push([`${specPath}.segments[${si}].label`, seg.label]);
-          }
+        }
+      } else if (spec.kind === 'geometry') {
+        for (const [pi, pt] of spec.points.entries()) {
+          if (pt.label) turnFields.push([`${specPath}.points[${pi}].label`, pt.label]);
+        }
+        for (const [si, seg] of spec.segments.entries()) {
+          if (seg.label) turnFields.push([`${specPath}.segments[${si}].label`, seg.label]);
         }
       }
     }
-    review(panelFields, formula);
   }
-  if (scene.next_ask) {
-    // Audit prompt and hint for explicit arithmetic mistakes; keep choice options exempt so distractors work.
+  review(turnFields, formulaPath);
+
+  if (scene.ask || scene.hint) {
+    // Audit ask and hint for explicit arithmetic mistakes; keep choices exempt so distractors work.
     review([
-      ['$.next_ask.prompt', scene.next_ask.prompt],
-      ['$.next_ask.hint', scene.next_ask.hint],
+      ['$.ask', scene.ask],
+      ['$.hint', scene.hint],
     ]);
   }
-  if (scene.resolution)
-    review([
-      ['$.resolution.text', scene.resolution.text],
-      ['$.resolution.conclusion', scene.resolution.conclusion],
-    ]);
+  if (scene.verified_keypoint) {
+    review([['$.verified_keypoint.conclusion', scene.verified_keypoint.conclusion]]);
+  }
   return [...reasons].slice(0, 8);
 }

@@ -4,7 +4,7 @@ import { Value } from '@sinclair/typebox/value';
 import { containsCredential } from './model-configuration.js';
 
 const safeSchemaFields = new Set(
-  'id count title topic foundation goal units lessons summary depth keypoints objective basis examples misconceptions sources url snippet opening diagnosis status strategy actions resolution conclusion panels bindings key expression format quoted_error diagram highlight voiceover next_ask transfer type step_id column card_id content formula diagram_kind description page_id target_text style checkpoint mode prompt hint options label keypoint_id insert_keypoint name value svg text field spec kind layout nodes edges sublabel from to dashed caption items value_binding display unit points segments polygons right_angle vertex a b x y fill'.split(
+  'id count title topic foundation goal units lessons summary depth keypoints objective basis examples misconceptions sources url snippet opening diagnosis status strategy stage say board ask choices verified_keypoint done actions resolution conclusion panels bindings key expression format quoted_error diagram highlight voiceover next_ask transfer type step_id column card_id content formula diagram_kind description page_id target_text style checkpoint mode prompt hint options label keypoint_id insert_keypoint name value svg text field spec kind layout nodes edges sublabel from to dashed caption items value_binding display unit points segments polygons right_angle vertex a b x y fill'.split(
     ' ',
   ),
 );

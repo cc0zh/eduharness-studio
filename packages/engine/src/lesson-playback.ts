@@ -138,7 +138,8 @@ export function stateAfterScriptBeat(
 ): TeachingState | undefined {
   const final = action.step_id === script.actions.at(-1)?.step_id;
   const next = stateAfterBeat(state, action, waitingForAnswer, final);
-  if (next || !final || waitingForAnswer || state !== 'scaffold') return next;
+  if (next || !final || waitingForAnswer || (state !== 'scaffold' && state !== 'diagnose'))
+    return next;
   if (
     action.type !== 'board' &&
     action.type !== 'graph' &&

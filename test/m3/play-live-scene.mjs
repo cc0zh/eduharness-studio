@@ -85,12 +85,17 @@ async function waitForDecision(page, snapshot, previousStep) {
     assert.equal(current.state, 'completed');
   } else {
     assert.equal(current.state, 'handoff');
-    assert.equal(current.askStep, step);
-    assert.ok(
-      current.playedActions.at(-1)?.prompt ===
-        (await page.locator(`${scope} #ask-prompt`).textContent()),
-      'Student question differed from the acknowledged visible prompt',
-    );
+    const currentBeat = current.playedActions.at(-1);
+    if (currentBeat?.type === 'ask') {
+      assert.equal(current.askStep, step);
+      assert.ok(
+        currentBeat.prompt === (await page.locator(`${scope} #ask-prompt`).textContent()),
+        'Student question differed from the acknowledged visible prompt',
+      );
+    } else {
+      assert.equal(currentBeat?.type, 'speak');
+      assert.ok(current.askStep === null || current.askStep === step);
+    }
   }
   return current;
 }

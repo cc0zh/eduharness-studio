@@ -142,13 +142,12 @@ test('a nonnumeric rejection gets bounded corrections but never another tool bud
   setResponses([
     call,
     call,
-    fauxResult(masteredScene),
+    fauxResult({ ...scene('i_do'), choices: ['甲', '乙'] }),
     (request) => {
       assert.deepEqual(offeredToolNames(request.messages), ['emit_result']);
       const prompt = JSON.stringify(request.messages);
       assert.match(prompt, /工具结果/);
-      assert.match(prompt, /\$\.resolution: unexpected field/);
-      assert.doesNotMatch(prompt, /insert_keypoint|checkpoint/);
+      assert.match(prompt, /\$\.choices: unexpected field/);
       return fauxResult(scene());
     },
   ]);
@@ -188,18 +187,17 @@ test('teacher corrections use only the latest safe diagnostic, never credential 
       const valid = scene();
       return fauxResult({
         ...valid,
-        panels: [{ ...valid.panels[0], title: 5, api_token: secretFieldValue }],
+        board: { ...valid.board, title: 5, api_token: secretFieldValue },
       });
     },
     (request) => {
       const text = prompt(request);
-      assert.match(text, /\$\.panels\[0\]\.title: expected a string/);
+      assert.match(text, /\$\.board\.title: expected a string/);
       assert.match(text, /\[sensitive-field\]/);
-      // Even a schema-valid bare result must reject a reflected BYOK key.
       const valid = scene();
       return fauxNativeCall('emit_result', {
         ...valid,
-        panels: [{ ...valid.panels[0], content: encodeURIComponent(apiKey) }],
+        board: { ...valid.board, content: encodeURIComponent(apiKey) },
       });
     },
     (request) => {
@@ -220,7 +218,7 @@ test('teacher corrections use only the latest safe diagnostic, never credential 
 
 test('teacher gets one calc_verify after arithmetic rejection even if its initial budget was spent', async () => {
   const { gateway, setResponses, state } = localFaux();
-  const numeric = 'numeric arithmetic at $.panels[0].formula: 9900, not 9000';
+  const numeric = 'numeric arithmetic at $.board.formula: 9900, not 9000';
   const verified = scene();
   const initialCalc = fauxNativeCall('calc_verify', { expression: '2 + 3' });
   setResponses([
@@ -228,7 +226,7 @@ test('teacher gets one calc_verify after arithmetic rejection even if its initia
     initialCalc,
     fauxResult({
       ...verified,
-      panels: [{ ...verified.panels[0], formula: '10000-100=9000' }],
+      board: { ...verified.board, formula: '10000-100=9000' },
     }),
     (request) => {
       assert.deepEqual(offeredToolNames(request.messages), ['emit_result', 'calc_verify']);
@@ -240,11 +238,11 @@ test('teacher gets one calc_verify after arithmetic rejection even if its initia
       const observation = request.messages.find((message) => message.role === 'toolResult');
       assert.ok(observation);
       assert.match(toolText(observation), /"text":"9900"/);
-      return fauxResult({ ...verified, next_ask: { ...verified.next_ask, options: ['同', '同'] } });
+      return fauxResult({ ...verified, say: ['学生：「我算出来是 9000」'] });
     },
     (request) => {
       assert.deepEqual(offeredToolNames(request.messages), ['emit_result']);
-      assert.match(JSON.stringify(request.messages), /choice labels must be distinct/);
+      assert.match(JSON.stringify(request.messages), /fabricated student quote/);
       assert.doesNotMatch(JSON.stringify(request.messages), /numeric arithmetic/);
       return fauxResult(verified);
     },
@@ -260,35 +258,31 @@ test('teacher gets one calc_verify after arithmetic rejection even if its initia
 
 test('the teacher rewrites prose that drifts from an exact tool result in a labelled equality', async () => {
   const { gateway, setResponses, state } = localFaux();
-  const draft = scene('clarifying');
+  const draft = scene('we_do');
   const expression = '10000 - 100';
   setResponses([
     fauxNativeCall('calc_verify', { expression }),
     fauxResult({
       ...draft,
-      panels: [
-        {
-          title: '复核',
-          content: '计算结果为 9000 人。',
-          formula: String.raw`\text{健康人数}=10000-100=9900`,
-        },
-      ],
+      board: {
+        title: '复核',
+        content: '计算结果为 9000 人。',
+        formula: String.raw`\text{健康人数}=10000-100=9900`,
+      },
     }),
     (request) => {
       const prompt = JSON.stringify(request.messages);
-      assert.match(prompt, /\$\.panels\[0\]\.content: 9000 conflicts with calc_verify result 9900/);
+      assert.match(prompt, /\$\.board\.content: 9000 conflicts with calc_verify result 9900/);
       assert.doesNotMatch(prompt, /计算结果为 9000 人/);
       assert.deepEqual(offeredToolNames(request.messages), ['emit_result', 'calc_verify']);
       return fauxResult({
         ...draft,
-        panels: [
-          {
-            title: '复核',
-            content: '计算结果为 {{healthy}} 人。',
-            formula: String.raw`\text{健康人数}=10000-100={{healthy}}`,
-            bindings: [{ key: 'healthy', expression }],
-          },
-        ],
+        board: {
+          title: '复核',
+          content: '计算结果为 {{healthy}} 人。',
+          formula: String.raw`\text{健康人数}=10000-100={{healthy}}`,
+          bindings: [{ key: 'healthy', expression }],
+        },
       });
     },
   ]);
@@ -302,26 +296,27 @@ test('the teacher rewrites prose that drifts from an exact tool result in a labe
   );
 });
 
-test('faux student can proceed via optional transfer check to mastery without phase deadlock', async () => {
+test('student can transition smoothly from we_do to you_do and earn verified_keypoint without phase deadlock', async () => {
   const { gateway, setResponses } = localFaux();
   setResponses([
     fauxResult({
-      ...scene('clarifying'),
-      next_ask: { prompt: '九块可以分几对？', transfer: true },
+      stage: 'you_do',
+      say: ['现在换个数字试试看。'],
+      ask: '九块可以分几对？',
     }),
     fauxResult(masteredScene),
   ]);
   const plan = createTeacherPlanner(gateway, []);
-  const scaffold = await plan(answeredContext, []);
-  assert.ok(scaffold.ok);
-  const verify = scaffold.actions.at(-1);
-  assert.ok(verify?.type === 'ask' && verify.checkpoint === 'verify');
+  const challenge = await plan(answeredContext, []);
+  assert.ok(challenge.ok);
+  const ask = challenge.actions.at(-1);
+  assert.ok(ask?.type === 'ask' && ask.stage === 'you_do');
   const mastered = await plan(
     {
       ...answeredContext,
-      played: [...answeredContext.played, ...scaffold.actions],
-      input: { kind: 'answer', ask_step_id: verify.step_id, text: '四对，剩一块。' },
-      progress: scaffold.progress,
+      played: [...answeredContext.played, ...challenge.actions],
+      input: { kind: 'answer', ask_step_id: ask.step_id, text: '四对，剩一块。' },
+      progress: challenge.progress,
     },
     [],
   );

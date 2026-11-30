@@ -38,9 +38,7 @@ export async function startScriptedModel(scene) {
         calls.push(reject ? 'opening_rejected' : 'lesson_opening');
         value = {
           keypoints,
-          opening: reject
-            ? { ...opening, panels: [{ ...opening.panels[0], content: rejectedOpening }] }
-            : opening,
+          opening: reject ? { ...opening, say: [rejectedOpening] } : opening,
         };
       } else {
         const prefix = '课堂输入：';

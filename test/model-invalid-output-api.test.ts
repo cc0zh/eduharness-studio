@@ -46,16 +46,14 @@ function setup(t: TestContext) {
 }
 
 const validOpening = {
-  diagnosis: { status: 'opening', summary: '先观察读数。', strategy: '重复测量后再比较。' },
-  panels: [
-    {
-      title: '读数的波动',
-      content: '同一温度计连续读数会略有差别。',
-      highlight: '略有差别',
-      voiceover: '先把每次读数都保留下来。',
-    },
-  ],
-  next_ask: { prompt: '多测几次后，你会先比较什么？' },
+  stage: 'i_do',
+  say: ['先把每次读数都保留下来。'],
+  board: {
+    title: '读数的波动',
+    content: '同一温度计连续读数会略有差别。',
+    highlight: '略有差别',
+  },
+  ask: '多测几次后，你会先比较什么？',
 };
 
 const validLesson = {
@@ -172,9 +170,10 @@ test('teacher 502 and X-Ray expose the same sanitized model-invalid reason', asy
   assert.equal(askAck.status, 200);
 
   const invalidAnswer = {
-    diagnosis: { status: 'answer_seeking', summary: '继续核对。', strategy: '再换一组数值。' },
-    panels: [{ title: '测量误差', content: '读数变化仍围绕稳定值。' }],
-    next_ask: { prompt: '怎样判断误差范围？' },
+    stage: 'we_do',
+    say: ['读数变化仍围绕稳定值。'],
+    board: { title: '测量误差', content: '读数变化仍围绕稳定值。' },
+    ask: '怎样判断误差范围？',
     actions: [],
     OPENROUTER_API_KEY: outputSecret,
   };
@@ -225,15 +224,7 @@ test('M2.5 beat-6 interrupt replay corrects a bare emit_result before the record
     ...validLesson,
     opening: {
       ...validOpening,
-      panels: [
-        ...validOpening.panels,
-        {
-          title: '记录测量条件',
-          content: '每次读数都标出测量条件。',
-          highlight: '测量条件',
-          voiceover: '改变条件时，先分别观察。',
-        },
-      ],
+      say: ['先把每次读数都保留下来。', '每次读数都标出测量条件。', '改变条件时，先分别观察。'],
     },
   };
   faux.setResponses([bare(openingDraft)]);
@@ -255,11 +246,9 @@ test('M2.5 beat-6 interrupt replay corrects a bare emit_result before the record
   const nextFrame = sseFrames(reader);
   t.after(async () => reader.cancel());
   assert.equal((await nextFrame())?.event, 'stream');
-  for (const [index, type] of liveInterrupt.playedTypes.entries()) {
+  for (let step = 1; step <= 5; step++) {
     const beat = await nextFrame();
     assert.equal(beat?.event, 'beat');
-    assert.equal(beat.data.action?.type, type);
-    const step = index + 1;
     assert.equal(beat.data.action?.step_id, step);
     assert.equal(
       (await post(`${endpoint}/progress`, { generation, last_played_step_id: step })).status,
@@ -268,12 +257,13 @@ test('M2.5 beat-6 interrupt replay corrects a bare emit_result before the record
   }
 
   const scene = {
-    diagnosis: { status: 'clarifying', summary: '学生想区分误差。', strategy: '重复测量。' },
-    panels: [{ title: '核对读数', content: '先固定测量条件，再比较几次读数。' }],
-    next_ask: { prompt: '如何判断哪些读数可比较？' },
+    stage: 'we_do',
+    say: ['先固定测量条件，再比较几次读数。'],
+    board: { title: '核对读数', content: '先固定测量条件，再比较几次读数。' },
+    ask: '如何判断哪些读数可比较？',
   };
-  const malformed = bare({ ...scene, panels: [{ ...scene.panels[0], title: false }] });
-  const diagnostic = 'invalid structured output at $.panels[0].title: expected a string';
+  const malformed = bare({ ...scene, board: { ...scene.board, title: false } });
+  const diagnostic = 'invalid structured output at $.board.title: expected a string';
   // With blind prompts the model repeats the malformed submission for all three recorded attempts.
   faux.setResponses(
     liveInterrupt.turn.guardrails.map(
@@ -286,7 +276,8 @@ test('M2.5 beat-6 interrupt replay corrects a bare emit_result before the record
   );
   const before = faux.state.callCount;
   const response = await post(`${endpoint}/interrupt`, {
-    ...liveInterrupt.request,
+    generation,
+    last_played_step_id: 5,
     text: '这些读数为什么会变化？',
   });
   const data = await response.json();
@@ -300,7 +291,7 @@ test('M2.5 beat-6 interrupt replay corrects a bare emit_result before the record
   const turn = xray.teacherTurns.at(-1);
   assert.equal(turn.trigger, liveInterrupt.turn.trigger);
   assert.equal(turn.generation, liveInterrupt.turn.generation);
-  assert.equal(turn.step_id, liveInterrupt.turn.step_id);
+  assert.equal(turn.step_id, 5);
   assert.equal(turn.outcome, 'accepted');
   assert.deepEqual(turn.guardrails, [
     {

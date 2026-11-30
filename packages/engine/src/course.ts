@@ -8,7 +8,7 @@ import {
   validateLessonScript,
 } from './lesson-playback.js';
 import type { CourseBlueprint, Keypoint, LessonRef } from './protocol.js';
-import { DepthTagSchema } from './protocol.js';
+import { DepthTagSchema, TeachingStageSchema } from './protocol.js';
 import type { LessonTraceSpan } from './session-protocol.js';
 import { type ModelGateway, ModelGenerationError } from './structured-model.js';
 import { compileTeacherTurn } from './teacher-compiler.js';
@@ -90,7 +90,8 @@ const LessonDraftSchema = Type.Object(
 
 const LessonOpeningEvidenceSchema = Type.Object(
   {
-    diagnosis: TeacherDiagnosisSchema,
+    diagnosis: Type.Optional(TeacherDiagnosisSchema),
+    stage: Type.Optional(TeachingStageSchema),
     durationMs: Type.Number({ minimum: 0 }),
     guardrails: Type.Array(
       Type.Object(
@@ -273,16 +274,21 @@ export function createCourseLessonPlanner(
           attempt,
           reasons: checked.reasons
             .slice(0, 20)
-            .map((reason) => reason.replaceAll('$.panels[', '$.opening.panels[')),
+            .map((reason) =>
+              reason
+                .replaceAll('$.board', '$.opening.board')
+                .replaceAll('$.diagram', '$.opening.diagram')
+                .replaceAll('$.say', '$.opening.say'),
+            ),
         });
         continue;
       }
-      const { actions, graph } = await materializeTeacherGraph(checked, graphOptions, true);
+      const { actions, graph } = await materializeTeacherGraph(checked, graphOptions);
       const material: LessonMaterial = {
         script: { keypoints: checked.keypoints, actions },
         ...(result.value.basis ? { basis: result.value.basis } : {}),
         openingEvidence: {
-          diagnosis: result.value.opening.diagnosis,
+          stage: result.value.opening.stage,
           durationMs: Math.max(0, durationMs - captured.durationMs),
           guardrails,
           ...(spans.length

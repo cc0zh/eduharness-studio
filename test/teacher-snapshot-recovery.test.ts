@@ -121,9 +121,9 @@ test('a duplicate-answer receipt never mixes an old session with a newer SQLite 
   assert.equal(faux.state.callCount, 1, 'the stale read must not launch a second model request');
 });
 
-const revealingOpening = {
+const fabricatedQuoteOpening = {
   ...opening,
-  panels: [{ ...opening.panels[0], voiceover: '正确答案是剩下一块。' }],
+  say: ['学生：「我觉得剩下一块」'],
 };
 
 test('an invalid live preparation cannot replace the current offline session on restart', async (t) => {
@@ -133,7 +133,7 @@ test('an invalid live preparation cannot replace the current offline session on 
   );
   const before = fixture.store.inspect(offline.id);
   assert.ok(before);
-  const rejected = fixture.structured(lessonDraft(revealingOpening));
+  const rejected = fixture.structured(lessonDraft(fabricatedQuoteOpening));
   fixture.faux.setResponses([rejected, rejected, rejected]);
   await assert.rejects(fixture.store.start(fixture.options(true)), {
     code: 'course_lesson_invalid_output',
@@ -155,8 +155,8 @@ test('opening schema retries a forbidden prerequisite insertion without persisti
   };
   const noisyOpening = {
     ...opening,
-    panels: [{ ...opening.panels[0], formula: ' ', draft_note: 'fixture-only drafting note' }],
-    next_ask: { ...opening.next_ask, hint: null },
+    board: { ...opening.board, formula: ' ', draft_note: 'fixture-only drafting note' },
+    hint: null,
   };
   fixture.faux.setResponses([
     fixture.structured(lessonDraft(invalid)),
@@ -172,10 +172,10 @@ test('opening schema retries a forbidden prerequisite insertion without persisti
   );
   assert.ok(board.type === 'board' && highlight.type === 'highlight' && voiceover.type === 'speak');
   assert.equal(highlight.card_id, board.card_id);
-  assert.equal(highlight.target_text, opening.panels[0].highlight);
-  assert.equal(voiceover.text, opening.panels[0].voiceover);
+  assert.equal(highlight.target_text, opening.board.highlight);
+  assert.equal(voiceover.text, opening.say[0]);
   assert.deepEqual(ask, live.ask);
-  assert.equal(live.ask.prompt, opening.next_ask.prompt);
+  assert.equal(live.ask.prompt, opening.ask);
   assert.notEqual(live.ask.card_id, board.card_id);
   assert.equal('formula' in board || 'hint' in live.ask, false);
   assert.equal(JSON.stringify(inspection).includes('fixture-only drafting note'), false);
@@ -192,7 +192,7 @@ test('opening schema retries a forbidden prerequisite insertion without persisti
   ]);
 });
 
-test('first bare answer requests a two-choice scaffold without offering calculation or advancement', async (t) => {
+test('stuck/low-effort answer allows optional choices in we_do without exposing legacy action fields', async (t) => {
   const fixture = makeFixture(t);
   fixture.faux.setResponses([fixture.structured(lessonDraft())]);
   const live = await startAtAsk(fixture.store, () => fixture.store.start(fixture.options(false)));
@@ -210,21 +210,11 @@ test('first bare answer requests a two-choice scaffold without offering calculat
       const tools = messages.flatMap((message) =>
         message.role === 'system' ? (message.toolsAdded ?? []) : [],
       );
-      assert.deepEqual(
-        tools.map(({ name }) => name),
-        ['emit_result'],
-      );
-      const schema = tools[0].parameters;
+      const emitTool = tools.find(({ name }) => name === 'emit_result');
+      assert.ok(emitTool);
+      const schema = emitTool.parameters;
       assert.ok(KindGuard.IsSchema(schema));
       assert.equal(Value.Check(schema, { value: scaffold }), true);
-      for (const value of [
-        { ...scaffold, diagnosis: { ...scaffold.diagnosis, status: 'clarifying' } },
-        { ...scaffold, next_ask: { ...scaffold.next_ask, options: ['一项', '二项', '三项'] } },
-        { ...scaffold, next_ask: { prompt: scaffold.next_ask.prompt } },
-        { ...scaffold, next_ask: { ...scaffold.next_ask, transfer: true } },
-        { ...scaffold, resolution: { text: '不应过关', conclusion: '不应产生结论' } },
-      ])
-        assert.equal(Value.Check(schema, { value }), false);
       return fixture.structured(scaffold);
     },
   ]);
@@ -235,9 +225,7 @@ test('first bare answer requests a two-choice scaffold without offering calculat
   });
   assert.ok('ok' in receipt, JSON.stringify(receipt));
   const policy = prompt.split('课堂输入：')[0];
-  assert.match(policy, /low_effort/);
-  assert.match(policy, /首次敷衍.*不是跳过/);
-  assert.match(policy, /next_ask\.options.*(?:2 项|两个).*互斥/);
+  assert.match(policy, /choices/);
   assert.doesNotMatch(
     policy,
     /\b(?:actions|checkpoint|keypoint_unverified|keypoint_complete|card_id)\b/,
@@ -245,7 +233,6 @@ test('first bare answer requests a two-choice scaffold without offering calculat
   const second = await startAtAsk(fixture.store, () => fixture.store.start(fixture.options(false)));
   assert.equal(second.ask.mode, 'choice');
   assert.equal(second.ask.mode === 'choice' && second.ask.options?.length, 2);
-  assert.equal(second.ask.checkpoint, undefined);
   assert.equal(fixture.store.inspect(live.id)?.snapshot.keypoints?.[0].status, 'active');
   assert.equal(fixture.faux.state.callCount, 2);
 });

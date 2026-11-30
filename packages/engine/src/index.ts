@@ -111,6 +111,8 @@ export {
   NewPageActionSchema,
   PROTOCOL_VERSION,
   SpeakActionSchema,
+  type TeachingStage,
+  TeachingStageSchema,
   type Unit,
   UnitSchema,
   validateActions,
@@ -153,9 +155,12 @@ export {
 export {
   canTransition,
   type InterruptResult,
+  reduceTeachingStage,
+  type StageProgress,
   stateAfterBeat,
   type TeachingState,
   type TeachingTransition,
+  teachingStages,
   truncateOnInterrupt,
 } from './state.js';
 export { sanitizeSvg } from './static-svg.js';
@@ -163,5 +168,6 @@ export {
   type LessonBasis,
   LessonBasisSchema,
   type TeacherDiagnosis,
+  type TeacherSilentDrops,
   type TeacherTurnTrace,
 } from './teacher-protocol.js';

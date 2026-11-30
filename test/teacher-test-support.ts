@@ -16,40 +16,33 @@ import { sessionDatabase } from '../apps/server/src/session-db.js';
 import { createSessionStore } from '../apps/server/src/session-store.js';
 
 export const opening = {
-  diagnosis: { status: 'opening', summary: '先观察配对。', strategy: '摆成一行。' },
-  panels: [
-    {
-      title: '积木分组',
-      content: '五块积木试着两两配对。',
-      highlight: '两两',
-      voiceover: '先每两块摆成一组。',
-    },
-  ],
-  next_ask: { prompt: '最后会剩下什么？' },
+  stage: 'i_do' as const,
+  say: ['先每两块摆成一组。'],
+  board: {
+    title: '积木分组',
+    content: '五块积木试着两两配对。',
+    highlight: '两两',
+  },
+  ask: '最后会剩下什么？',
 };
 
 export const scaffold = {
-  diagnosis: { status: 'low_effort', summary: '尚无判断。', strategy: '轻量点选。' },
-  panels: [
-    {
-      title: '先摆一组',
-      content: '每组摆两块。',
-      highlight: '两块',
-      voiceover: '先选一个直觉判断。',
-    },
-  ],
-  next_ask: { prompt: '五块会怎样？', options: ['剩下一块', '没有剩余'] },
+  stage: 'we_do' as const,
+  say: ['先选一个直觉判断。'],
+  board: {
+    title: '先摆一组',
+    content: '每组摆两块。',
+    highlight: '两块',
+  },
+  ask: '五块会怎样？',
+  choices: ['剩下一块', '没有剩余'],
 };
 
-// The teacher proposes the next scene; only the engine can mark a point unverified.
 export const afterSkip = {
-  diagnosis: {
-    status: 'low_effort',
-    summary: '连续回复仍没有显示推理。',
-    strategy: '换个例子继续。',
-  },
-  panels: [{ title: '下一组积木', content: '现在看六块积木。', voiceover: '还是每一组摆两块。' }],
-  next_ask: { prompt: '六块可以分成几对？' },
+  stage: 'we_do' as const,
+  say: ['还是每一组摆两块，我们看六块积木。'],
+  board: { title: '下一组积木', content: '现在看六块积木。' },
+  ask: '六块可以分成几对？',
 };
 
 export const lessonDraft = (scene: unknown = opening) => ({

@@ -1,5 +1,5 @@
 import type { Action } from '@eduharness-studio/engine';
-import { PenLine, Send } from 'lucide-react';
+import { Send } from 'lucide-react';
 import { useEffect, useRef } from 'react';
 
 export function LessonAskCard({
@@ -17,55 +17,69 @@ export function LessonAskCard({
   setText: (text: string) => void;
   submit: (optionId?: string) => Promise<void>;
 }) {
-  const options = ask.mode === 'choice' ? ask.options : undefined;
+  const options = ask.mode === 'choice' && ask.stage !== 'you_do' ? ask.options : undefined;
   const description = ask.hint ? 'ask-prompt ask-hint' : 'ask-prompt';
-  const firstOptionRef = useRef<HTMLButtonElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const lastFocused = useRef<HTMLElement>(null);
 
-  // The ask appears before its progress write settles. On retry, restore the last answer control.
   useEffect(() => {
     if (!canAnswer || (lastFocused.current && document.activeElement !== document.body)) return;
-    (lastFocused.current ?? firstOptionRef.current ?? textareaRef.current)?.focus();
+    (lastFocused.current ?? textareaRef.current)?.focus();
   }, [canAnswer]);
 
   return (
     <section
       data-ask-card="true"
-      aria-labelledby="ask-title"
-      className="animate-paper-reveal space-y-3"
+      aria-labelledby="ask-prompt"
+      className="animate-paper-reveal space-y-2.5 shadow-none"
       onFocus={(event) => {
         lastFocused.current = event.target;
       }}
     >
       <div className="space-y-1 [overflow-wrap:anywhere]">
-        <div className="flex items-center gap-1.5 text-xs font-medium text-accent">
-          <PenLine className="size-3.5" aria-hidden="true" />
-          <h2 id="ask-title">停下来想一想 · 随堂检验</h2>
-          <span role="status" className="ml-auto text-muted">
-            {busy && '正在处理…'}
+        <div className="flex items-center justify-between gap-2 text-[11px]">
+          <span className="inline-flex items-center gap-1.5 font-medium tracking-wide text-accent">
+            <span aria-hidden="true" className="size-1.5 rounded-full bg-accent" />
+            轮到你回答
           </span>
+          {busy ? (
+            <span role="status" className="text-muted">
+              正在处理…
+            </span>
+          ) : (
+            <span className="hidden font-mono text-[10px] text-ink-faint sm:inline">
+              Enter 发送
+            </span>
+          )}
         </div>
-        <p id="ask-prompt" className="font-serif text-[15px] leading-relaxed text-ink">
+        <p
+          id="ask-prompt"
+          className="line-clamp-2 font-serif text-[13.5px] font-medium leading-snug text-ink"
+        >
           {ask.prompt}
         </p>
         {ask.hint && (
-          <p id="ask-hint" className="text-xs leading-relaxed text-muted">
+          <p id="ask-hint" className="text-[11.5px] leading-snug text-muted">
             提示：{ask.hint}
           </p>
         )}
       </div>
-      {options && (
-        <fieldset disabled={!canAnswer} aria-describedby={description} className="min-w-0">
-          <legend className="mb-1.5 text-xs text-ink-secondary">点选一个回答即可提交</legend>
-          <div className="grid gap-1.5 sm:grid-cols-2">
-            {options.map(({ id, label }, index) => (
+
+      {options && options.length > 0 && (
+        <fieldset
+          disabled={!canAnswer}
+          aria-describedby={description}
+          data-choice-capsules="true"
+          className="min-w-0"
+        >
+          <legend className="sr-only">点选一个回答即可提交</legend>
+          <div className="flex flex-wrap gap-1.5">
+            {options.map(({ id, label }) => (
               <button
                 key={id}
-                ref={index === 0 ? firstOptionRef : undefined}
                 type="button"
                 onClick={() => void submit(id)}
-                className="min-h-10 min-w-0 cursor-pointer rounded-lg border border-ink/15 bg-canvas/70 px-3 py-1.5 text-left text-[13px] leading-relaxed text-ink transition-colors [overflow-wrap:anywhere] hover:border-ink/40 hover:bg-surface-recessed focus-visible:outline-2 focus-visible:outline-ink disabled:cursor-not-allowed disabled:opacity-45"
+                className="min-h-8 max-w-full cursor-pointer rounded-full border border-border-strong/75 bg-canvas px-3.5 py-1 text-left text-[12px] font-medium leading-snug text-ink shadow-none transition-colors [overflow-wrap:anywhere] hover:border-accent/65 hover:bg-accent-soft/50 hover:text-accent focus-visible:outline-2 focus-visible:outline-ink disabled:cursor-not-allowed disabled:opacity-45"
               >
                 {label}
               </button>
@@ -73,8 +87,9 @@ export function LessonAskCard({
           </div>
         </fieldset>
       )}
+
       <form
-        className="flex flex-col gap-2 sm:flex-row sm:items-end"
+        className="flex items-end gap-1.5 rounded-xl border border-border-strong/75 bg-canvas/75 p-1.5 shadow-none transition-colors focus-within:border-accent/70 focus-within:bg-surface"
         onSubmit={(event) => {
           event.preventDefault();
           void submit();
@@ -89,16 +104,24 @@ export function LessonAskCard({
           aria-describedby={description}
           value={text}
           onChange={(event) => setText(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
+              if (canAnswer && text.trim()) {
+                event.preventDefault();
+                void submit();
+              }
+            }
+          }}
           disabled={!canAnswer}
-          rows={options ? 1 : 2}
+          rows={1}
           maxLength={1000}
-          placeholder={options ? '也可以用自己的话回答…' : '用自己的话写下思路…'}
-          className="min-h-11 min-w-0 flex-1 resize-none rounded-[10px] border border-ink/12 bg-canvas/80 px-3.5 py-2.5 text-sm leading-relaxed text-ink outline-none placeholder:text-ink-faint transition-colors focus:border-ink/35 focus:bg-surface"
+          placeholder={options ? '点选快捷思路，或用自己的话回答…' : '输入你的想法…'}
+          className="min-h-9 min-w-0 flex-1 resize-none bg-transparent px-2.5 py-1.5 text-[13.5px] leading-relaxed text-ink outline-none placeholder:text-ink-faint"
         />
         <button
           type="submit"
           disabled={!canAnswer || !text.trim()}
-          className="inline-flex h-10 shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-[10px] bg-ink px-4 text-xs font-medium text-surface transition-colors hover:bg-primary-hover disabled:cursor-not-allowed disabled:opacity-45"
+          className="inline-flex h-9 shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-lg bg-ink px-3.5 text-xs font-medium text-surface shadow-none transition-colors hover:bg-accent disabled:cursor-not-allowed disabled:opacity-35"
         >
           <Send aria-hidden="true" className="size-3.5" />
           提交回答

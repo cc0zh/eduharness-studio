@@ -178,8 +178,10 @@ test('M3 --live refuses an escaped credential on the played board before any stu
   const key = 'SyntheticM3"quoted\\path\nlineEnd';
   const mock = await startLiveLoopback(t, {
     mapOpening(opening) {
-      const [first, ...rest] = opening.panels;
-      return { ...opening, panels: [{ ...first, content: `${first.content}\n${key}` }, ...rest] };
+      return {
+        ...opening,
+        board: { ...opening.board, content: `${opening.board.content}\n${key}` },
+      };
     },
   });
   const { scenes, settings } = options(out, mock, 114);

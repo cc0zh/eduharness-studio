@@ -6,29 +6,30 @@ import { Type } from '@sinclair/typebox';
 import { openStudioDatabase } from '../apps/server/src/db.js';
 import { sessionDatabase } from '../apps/server/src/session-db.js';
 import { createSessionStore } from '../apps/server/src/session-store.js';
-import { afterSkip, lessonDraft, makeFixture, scaffold } from './teacher-test-support.js';
+import { lessonDraft, makeFixture, scaffold } from './teacher-test-support.js';
 
 const inserted = {
-  diagnosis: {
-    status: 'missing_prereq',
-    summary: '分组概念尚未建立。',
-    strategy: '先认识一对物件。',
-  },
+  stage: 'we_do' as const,
+  say: ['先拿出两块积木，看看它们怎样形成一对。'],
   insert_keypoint: {
     id: 'pre-groups',
     title: '两两配对',
     objective: '把同类物件每两个分成一组',
     depth: 'intuition',
   },
-  panels: [
-    {
-      title: '先认识配对',
-      content: '两个相同的物件组成一对。',
-      highlight: '一对',
-      voiceover: '先拿出两块积木，看看它们怎样形成一对。',
-    },
-  ],
-  next_ask: { prompt: '四块积木可以分成几对？' },
+  board: {
+    title: '先认识配对',
+    content: '两个相同的物件组成一对。',
+    highlight: '一对',
+  },
+  ask: '四块积木可以分成几对？',
+};
+
+const verifiedYouDo = {
+  stage: 'you_do' as const,
+  say: ['抓得很准，四块正好分成两对。', '现在我们回到五块积木。'],
+  verified_keypoint: { conclusion: '每两个同类物件组成一对。' },
+  ask: '五块积木会剩下几块？',
 };
 
 function reachAsk(store: ReturnType<typeof createSessionStore>, id: string, generation: number) {
@@ -46,7 +47,7 @@ function reachAsk(store: ReturnType<typeof createSessionStore>, id: string, gene
   throw new Error('Lesson never reached ask');
 }
 
-test('SQLite teacher turns insert prerequisites atomically, downgrade low effort, and restore unverified progress', async (t) => {
+test('SQLite teacher turns insert prerequisites atomically, allow choices when stuck in we_do, and verify in you_do', async (t) => {
   const fixture = makeFixture(t);
   fixture.faux.setResponses([fixture.structured(lessonDraft())]);
   const started = await fixture.start();
@@ -88,28 +89,22 @@ test('SQLite teacher turns insert prerequisites atomically, downgrade low effort
   assert.ok('keypoints' in downgraded);
   const third = reachAsk(fixture.store, id, generation);
   assert.equal(third.ask.mode, 'choice');
-  if (third.ask.mode !== 'choice') throw new Error('Expected the first low-effort choice ask');
+  if (third.ask.mode !== 'choice') throw new Error('Expected the stuck we_do choice ask');
   assert.equal(third.ask.options?.length, 2);
 
-  fixture.faux.setResponses([fixture.structured(afterSkip)]);
-  const skipped = await fixture.store.answer(id, {
+  fixture.faux.setResponses([fixture.structured(verifiedYouDo)]);
+  const verified = await fixture.store.answer(id, {
     generation,
     ask_step_id: third.ask.step_id,
-    text: '继续',
+    text: '四块正好分成两对，没有剩余。',
   });
-  assert.ok('keypoints' in skipped);
+  assert.ok('keypoints' in verified);
   assert.equal(
-    skipped.keypoints?.[0].status,
+    verified.keypoints?.[0].status,
     'active',
     'an unplayed planned outcome is not yet classroom evidence',
   );
-  const pendingSkip = fixture.store.inspect(id)?.trace;
-  const plannedSkip = pendingSkip?.teacherTurns?.at(-1);
-  assert.ok(plannedSkip?.unverifiedStepId);
-  assert.equal(pendingSkip?.playedStepIds?.includes(plannedSkip.unverifiedStepId), false);
   reachAsk(fixture.store, id, generation);
-  const playedSkip = fixture.store.inspect(id)?.trace;
-  assert.equal(playedSkip?.playedStepIds?.includes(plannedSkip.unverifiedStepId), true);
   const acknowledged = fixture.store.active(
     fixture.course.id,
     fixture.course.units[0].lessons[0].id,
@@ -118,7 +113,7 @@ test('SQLite teacher turns insert prerequisites atomically, downgrade low effort
   assert.deepEqual(
     acknowledged.keypoints?.map(({ id: point, status }) => [point, status]).slice(0, 2),
     [
-      ['pre-groups', 'unverified'],
+      ['pre-groups', 'completed'],
       ['leftover', 'active'],
     ],
   );
@@ -133,7 +128,7 @@ test('SQLite teacher turns insert prerequisites atomically, downgrade low effort
     assert.deepEqual(
       restored.keypoints?.map(({ id: point, status }) => [point, status]).slice(0, 2),
       [
-        ['pre-groups', 'unverified'],
+        ['pre-groups', 'completed'],
         ['leftover', 'active'],
       ],
     );
@@ -229,7 +224,7 @@ test('exhausted replans keep the confirmed classroom and record the rejection', 
   assert.ok(before);
   const wrong = structured({
     ...scaffold,
-    resolution: { text: '还没有展示迁移题。', conclusion: '不应提前过关。' },
+    say: ['学生：「我猜是剩下一块」'],
   });
   faux.setResponses([wrong, wrong, wrong, structured(scaffold)]);
   const answer = { generation, ask_step_id: ask.step_id, text: '直接讲' };

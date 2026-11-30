@@ -1,5 +1,10 @@
 # 变更历史
 
+## 2026-11-30 · 教师交互层重构（Slice 0–3）收官
+
+- 基于 `main@db5e471`（事件溯源与声明式铜版图 IR）完成 Slice 0–3：清理裁判投影并补 `graph-ir` 摘要（`4cbc1f3`）、落地对话优先原子回合与 `I do / We do / You do` 宏观三阶段引擎（`a325db8`）、重构前端为“常驻对话流 + 持久白板草稿纸”无阴影出版书房 1v1 课桌。
+- 离线浏览器实录（`v2-slice2/redesign/`）通过 1440×900 与 390×844 全场景及打断刷新一致性检验，全量 `pnpm run check` **385 项通过、0 失败、0 跳过**；同步更新状态与路线图收官。[重构方案](plans/dialogue-first-refactor.md) · [验收证据](status.md#教师交互层重构验收证据slice-03)
+
 ## 2026-11-29 · M3 四格追加真评
 
 - 对 C2-pressure、C1-transfer、C3-interrupt、C4-prereq 四段已完成公开对话运行 OpenRouter `e1-binary-v3` 裁判，分别为 **4/8、6/8、5/10、3/6**（合计 18/32）。24 次请求、98,304 requested output tokens；4/4 settled、0 failed，`--verify-run` 返回 `verified=true`、`complete=true`。结果只描述本组样本，不外推为总体教学质量结论。原件见 `m3/live-issue7-merged/`。

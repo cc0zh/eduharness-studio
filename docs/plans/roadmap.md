@@ -33,6 +33,10 @@
 - `eduharness-ts` 补齐极轻 `--judge-only` 外部公开对话评分入口（兼完成 Phase 4 授权真机验证）；`studio` 冻结前端 UI 与既有业务功能，交付纯引擎 `EvidenceMessage[]` 投影与只读 SQLite 导出 CLI（`pnpm run export:judge`）。
 - 完成 4 场景离线预演与守卫加固，经预算授权完成首轮真机 `live-02`（Studio 19/114 POST）与 `eduharness-ts --judge-only --mode real`（12/72 次、0 重试、`--verify-run` 通过与 Chrome 离线 HTML 核验），并将两项已知内容与脚本边界诚实入档、统一收口 [README](../../README.md)。
 
+## M3.5 / 教师交互层重构（已收官）：对话为主 + 持久白板 + 宏观三阶段（[重构方案](dialogue-first-refactor.md) · [验收证据](../status.md#教师交互层重构验收证据slice-03)）
+
+- 在 `main@db5e471`（事件溯源会话核心 + 声明式铜版图 IR）基础上解除 M3 UI 冻结，完成 Slice 0–3 重构：精简原子回合协议（`say[]` + 可选板书/图版/选项）、宏观三阶段软提醒、前端“常驻对话流 + 持久白板草稿纸”1v1 课桌重构，以及全量 `pnpm run check` 385 项通过收官。
+
 ## M4（已搁置 · 保留架构槽位）：建课轻联网检索与来源溯源
 
-- 基于 M2 预留的 `LessonBasis` 槽位保留演进位，不纳入本轮双项目收官交付。
+- 基于 M2 预留的 `LessonBasis` 槽位保留演进位，不纳入本轮收官交付。

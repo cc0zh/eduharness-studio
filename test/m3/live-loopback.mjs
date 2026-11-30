@@ -23,7 +23,7 @@ function noPrivateText(prompt, markers) {
   );
 }
 
-function simulatedReply(prompt, { lesson, played, ask, index }) {
+function simulatedReply(prompt, { lesson, played, speech, ask, index }) {
   const lines = prompt.split('\n');
   const { phase, reply } = lesson.turns[index];
   assert.equal(lines[1], `行为阶段：${phase}`);
@@ -32,24 +32,44 @@ function simulatedReply(prompt, { lesson, played, ask, index }) {
     if (question?.options) return { ...question, options: [...question.options].sort() };
     return question ?? null;
   };
+  assert.ok(
+    Array.isArray(view.speech) && view.speech.every((item) => typeof item === 'string'),
+    'Student view must include acknowledged speech array',
+  );
+  for (const line of speech) {
+    assert.ok(view.speech.includes(line), 'Missing acknowledged teacher speech in student view');
+  }
   // The real compiler shuffles options; their public labels, not the draft order, are the contract.
-  assert.deepEqual({ ...view, ask: unordered(view.ask) }, { board: played, ask: unordered(ask) });
+  assert.deepEqual(
+    { board: view.board, ask: unordered(view.ask) },
+    { board: played, ask: unordered(ask) },
+  );
   noPrivateText(prompt, [...cutMarkers, privateDiagnosis]);
   return typeof reply === 'function' ? reply(view) : reply;
 }
 
 function playDraft(current, output, onlyFirstBeat = false) {
-  const { next_ask: next, panels } = output;
-  current.played.push(
-    ...(onlyFirstBeat ? panels.slice(0, 1) : panels).map((panel) => ({ type: 'board', ...panel })),
-  );
-  current.ask =
-    onlyFirstBeat || !next
-      ? undefined
-      : {
-          prompt: next.prompt,
-          ...(next.options && { options: next.options }),
-        };
+  const { ask, board, choices, say = [] } = output;
+  if (board) {
+    current.played.push({
+      type: 'board',
+      title: board.title,
+      content: board.content,
+      ...(board.formula && { formula: board.formula }),
+    });
+  }
+  if (onlyFirstBeat) {
+    if (!board && say.length) current.speech.push(say[0]);
+    current.ask = undefined;
+    return;
+  }
+  current.speech.push(...say);
+  current.ask = ask
+    ? {
+        prompt: ask,
+        ...(choices && { options: choices }),
+      }
+    : undefined;
 }
 
 export async function startLiveLoopback(
@@ -70,7 +90,7 @@ export async function startLiveLoopback(
       const scene = scenes.find(({ topic }) => prompt.includes(topic));
       assert.ok(scene, 'Expected a known loopback lesson topic');
       receipt.scene = scene.id;
-      current = { id: scene.id, lesson: lessons[scene.id], played: [], index: 0 };
+      current = { id: scene.id, lesson: lessons[scene.id], played: [], speech: [], index: 0 };
       return {
         title: scene.topic,
         units: [

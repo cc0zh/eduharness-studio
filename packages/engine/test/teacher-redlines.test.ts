@@ -1,7 +1,13 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { projectKeypointProgress } from '../src/lesson-playback.js';
-import { compileTeacherTurn, type TeacherTurnContext } from '../src/teacher.js';
+import {
+  compileTeacherTurn,
+  hasFabricatedStudentQuote,
+  isStuckOrLowEffort,
+  maxLessonTurns,
+  type TeacherTurnContext,
+  teacherTurnPolicy,
+} from '../src/teacher.js';
 import { effortSignal } from '../src/teacher-protocol.js';
 import {
   answeredContext,
@@ -17,23 +23,28 @@ function reject(context: TeacherTurnContext, input: unknown, reason?: RegExp) {
   if (!result.ok && reason) assert.match(result.reasons.join('\n'), reason);
 }
 
-test('only a substantive answer to the matched, played transfer question can precede mastery', () => {
-  const result = compileTeacherTurn(verifiedContext, masteredScene);
-  assert.ok(result.ok);
+test('honest internal metadata: verified_keypoint only emits keypoint_complete in you_do with substantive answer', () => {
+  const passed = compileTeacherTurn(verifiedContext, masteredScene);
+  assert.ok(passed.ok);
   assert.deepEqual(
-    result.actions.map(({ type }) => type),
-    ['speak', 'keypoint_complete', 'new_page', 'board', 'highlight', 'speak', 'ask'],
+    passed.actions.map(({ type }) => type),
+    ['speak', 'keypoint_complete', 'speak', 'ask'],
   );
-  assert.deepEqual(result.actions.slice(0, 2), [
-    { type: 'speak', checkpoint: 'verify', step_id: 11, text: masteredScene.resolution?.text },
-    {
-      type: 'keypoint_complete',
-      step_id: 12,
-      keypoint_id: 'pairs',
-      summary: '两两配对后 仍有剩余的数是奇数。',
-    },
-  ]);
-  assert.equal(result.actions[2].type === 'new_page' && result.actions[2].title, '和');
+  assert.equal(
+    passed.actions[1].type === 'keypoint_complete' && passed.actions[1].summary,
+    '两两配对后 仍有剩余的数是奇数。',
+  );
+
+  // In we_do, verified_keypoint is silently ignored (no 502 stage_rejected, no dishonest metadata).
+  const inWeDo = compileTeacherTurn(verifiedContext, { ...masteredScene, stage: 'we_do' });
+  assert.ok(inWeDo.ok);
+  assert.equal(
+    inWeDo.actions.some(({ type }) => type === 'keypoint_complete'),
+    false,
+  );
+  assert.deepEqual(inWeDo.trace.silentDrops, { unverifiedKeypoint: 1 });
+
+  // After non-substantive / perfunctory answers, verified_keypoint never writes keypoint_complete.
   for (const text of [
     '我不知道。',
     '我拿不准，给点提示。',
@@ -44,224 +55,135 @@ test('only a substantive answer to the matched, played transfer question can pre
     '…',
     '嗯',
     '嗯，不知道。',
-    '嗯！不知道。',
     "OK. I don't know.",
-    '好吧，给点提示吧。',
+    '继续',
+    '随便吧。',
   ]) {
-    reject({ ...verifiedContext, input: { kind: 'answer', ask_step_id: 10, text } }, masteredScene);
-  }
-  reject(answeredContext, masteredScene);
-  reject({ ...verifiedContext, played: [] }, masteredScene);
-  reject(
-    { ...verifiedContext, input: { kind: 'answer', ask_step_id: 11, text: '三对剩一个' } },
-    masteredScene,
-  );
-  reject({ ...verifiedContext, input: { kind: 'interrupt', text: '我懂了' } }, masteredScene);
-  reject(verifiedContext, { ...masteredScene, resolution: undefined }, /submitted together/);
-  reject(
-    verifiedContext,
-    { ...masteredScene, diagnosis: scene('misconception').diagnosis },
-    /submitted together/,
-  );
-  assert.ok(
-    compileTeacherTurn(
-      { ...verifiedContext, input: { kind: 'answer', ask_step_id: 10, text: '3' } },
+    const res = compileTeacherTurn(
+      { ...verifiedContext, input: { kind: 'answer', ask_step_id: 10, text } },
       masteredScene,
-    ).ok,
-  );
-});
-
-test('prerequisite insertion is bounded and cannot ask for a transfer of the old point', () => {
-  const inserted = {
-    ...scene('missing_prereq'),
-    insert_keypoint: { id: 'groups', title: '会分组', objective: '两块一组', depth: 'intuition' },
-  };
-  const result = compileTeacherTurn(answeredContext, inserted);
-  assert.ok(result.ok);
-  assert.deepEqual(
-    result.keypoints.map(({ id, status }) => [id, status]),
-    [
-      ['groups', 'active'],
-      ['pairs', 'pending'],
-      ['sum', 'pending'],
-    ],
-  );
-  assert.deepEqual(result.trace.inserted, { id: 'groups', title: '会分组', before: 'pairs' });
-  assert.equal(result.actions[0].type === 'new_page' && result.actions[0].title, '会分组');
-  reject(
-    { ...answeredContext, progress: { ...answeredContext.progress, insertedCount: 2 } },
-    inserted,
-    /insert_keypoint/,
-  );
-  const six = [
-    ...openingContext.keypoints,
-    ...[1, 2, 3, 4].map((i) => ({ ...openingContext.keypoints[1], id: `extra-${i}` })),
-  ];
-  reject({ ...answeredContext, keypoints: six }, inserted, /insert_keypoint/);
-  reject(
-    answeredContext,
-    { ...inserted, diagnosis: scene('clarifying').diagnosis },
-    /prerequisite/,
-  );
-  reject(
-    answeredContext,
-    { ...inserted, next_ask: { prompt: '新的数字呢？', transfer: true } },
-    /same active point/,
-  );
-});
-
-test('first low effort must be binary; consecutive low effort or explicit skip cannot claim mastery', () => {
-  const low: TeacherTurnContext = {
-    ...verifiedContext,
-    input: { kind: 'answer', ask_step_id: 10, text: '１！' },
-  };
-  reject(low, masteredScene);
-  reject(low, { ...scene('low_effort'), next_ask: { prompt: '说说你的思路？' } }, /options/);
-  const first = compileTeacherTurn(low, scene('low_effort'));
-  assert.ok(first.ok);
-  const ask = first.actions.at(-1);
-  assert.ok(ask?.type === 'ask' && ask.mode === 'choice');
-  assert.equal(ask.options?.length, 2);
-  assert.equal(ask.checkpoint, undefined);
-  assert.equal(first.trace.unverified, undefined);
-  const second = compileTeacherTurn(
-    {
-      ...low,
-      played: [...low.played, ...first.actions],
-      input: { kind: 'answer', ask_step_id: ask.step_id, text: '继续' },
-      progress: first.progress,
-    },
-    scene('low_effort'),
-  );
-  assert.ok(second.ok);
-  assert.equal(second.progress.lowEffortStreak, 2);
-  assert.equal(second.trace.unverified, 'pairs');
-  assert.equal(second.trace.unverifiedStepId, second.actions[1].step_id);
-  const secondCasual = compileTeacherTurn(
-    {
-      ...low,
-      played: [...low.played, ...first.actions],
-      input: { kind: 'answer', ask_step_id: ask.step_id, text: '随便吧。' },
-      progress: first.progress,
-    },
-    scene('low_effort'),
-  );
-  assert.ok(secondCasual.ok);
-  assert.equal(secondCasual.progress.lowEffortStreak, 2);
-  assert.equal(secondCasual.trace.unverified, 'pairs');
-  assert.deepEqual(
-    projectKeypointProgress(low.keypoints, second.actions).keypoints.map(({ status }) => status),
-    ['unverified', 'active'],
-  );
-  const clickedSkip = {
-    ...low,
-    input: { kind: 'answer' as const, ask_step_id: 10, text: '跳过这题', choice: true },
-  };
-  const skipped = compileTeacherTurn(clickedSkip, scene('low_effort'));
-  assert.ok(skipped.ok && skipped.trace.unverified === 'pairs');
-});
-
-test('opening blocks explicit reveals but accepts positive test results as a scenario', () => {
-  const input = scene();
-  input.panels = [
-    {
-      title: '检测结果',
-      content: '某次筛查检测结果是阳性，复查化验结果为阳性，样本结果：待核对。',
-      voiceover: '检测结果是阳性时，患病概率一定很高吗？',
-    },
-  ];
-  assert.ok(compileTeacherTurn(openingContext, input).ok);
-  for (const reveal of [
-    '正确答案是第二个。',
-    '最终结果是 31%。',
-    'The answer is 3.',
-    '**正确答案**：C',
-  ]) {
-    reject(
-      openingContext,
-      { ...input, panels: [{ ...input.panels[0], voiceover: reveal }] },
-      /reveals the answer/,
     );
+    assert.ok(res.ok, text);
+    assert.equal(
+      res.actions.some(({ type }) => type === 'keypoint_complete'),
+      false,
+      text,
+    );
+    assert.deepEqual(res.trace.silentDrops, { unverifiedKeypoint: 1 }, text);
+    assert.doesNotMatch(JSON.stringify(res.actions), /未验证|不算过关/, text);
   }
+});
+
+test('choices are disabled on regular turns and always forbidden in you_do, allowed only in we_do when stuck/low-effort', () => {
+  // Regular opening turn: choices forbidden by schema
   reject(
     openingContext,
-    { ...input, next_ask: { prompt: '你会先查哪个数？', hint: '正确选项是 B。' } },
-    /reveals the answer/,
+    { ...scene('i_do'), choices: ['恰好成对', '剩下一个'] },
+    /choices: unexpected field/,
+  );
+
+  // Regular substantive answer turn: choices forbidden by schema
+  reject(
+    answeredContext,
+    { ...scene('we_do'), choices: ['恰好成对', '剩下一个'] },
+    /choices: unexpected field/,
+  );
+
+  // Stuck or perfunctory reply in we_do: choices allowed
+  const stuckContext: TeacherTurnContext = {
+    ...answeredContext,
+    input: { kind: 'answer', ask_step_id: 10, text: '我没懂，随便吧' },
+  };
+  assert.equal(isStuckOrLowEffort(stuckContext.input), true);
+  assert.equal(teacherTurnPolicy(stuckContext).allowChoices, true);
+  const okWeDo = compileTeacherTurn(stuckContext, {
+    ...scene('we_do'),
+    choices: ['正好分完', '多出一块'],
+  });
+  assert.ok(okWeDo.ok);
+  const ask = okWeDo.actions.at(-1);
+  assert.ok(ask?.type === 'ask' && ask.mode === 'choice' && ask.options?.length === 2);
+
+  // Stuck reply in you_do: choices STILL forbidden!
+  reject(
+    stuckContext,
+    { ...scene('you_do'), choices: ['正好分完', '多出一块'] },
+    /choices are only allowed in we_do/,
+  );
+  // Stuck reply in i_do: choices STILL forbidden!
+  reject(
+    stuckContext,
+    { ...scene('i_do'), choices: ['正好分完', '多出一块'] },
+    /choices are only allowed in we_do/,
+  );
+});
+
+test('hard redline #4: fabricated student quotes are rejected across say, board, and ask', () => {
+  assert.equal(hasFabricatedStudentQuote('学生：「我觉得应该选 A」'), true);
+  assert.equal(hasFabricatedStudentQuote('同学：我算出来是 5'), true);
+  assert.equal(hasFabricatedStudentQuote('你刚才说得很有意思，我们顺着往下看。'), false);
+
+  reject(
+    answeredContext,
+    { ...scene('we_do'), say: ['学生：「我觉得结果是 5」，那我们来核对一下。'] },
+    /fabricated student quote/,
   );
   reject(
-    openingContext,
-    {
-      ...input,
-      panels: [
-        {
-          ...input.panels[0],
-          diagram: { diagram_kind: 'distribution', description: '把最终结果：42写在图上。' },
-        },
-      ],
-    },
-    /reveals the answer/,
+    answeredContext,
+    { ...scene('we_do'), board: { title: '回顾', content: '同学：「这里是 10」' } },
+    /fabricated student quote/,
+  );
+  reject(
+    answeredContext,
+    { ...scene('we_do'), ask: '学生：「我选 B」，你同意吗？' },
+    /fabricated student quote/,
   );
 });
 
-test('opening distinguishes an answer question from a reversed explicit answer assertion', () => {
-  const input = scene();
-  for (const prompt of [
-    '你认为答案是什么？',
-    '哪个选项是正确答案？',
-    'What do you think the answer is?',
-    '最终结果：谁的治愈率更高？',
-    '正确答案是甲还是乙？',
-    '正确答案是甲还是乙',
-    '谁是正确答案？',
-    '最终结果：总体真的更高？',
-    '选项：甲 / 乙',
-  ]) {
-    assert.ok(compileTeacherTurn(openingContext, { ...input, next_ask: { prompt } }).ok, prompt);
-    assert.ok(
-      compileTeacherTurn(openingContext, {
-        ...input,
-        panels: [{ ...input.panels[0], content: prompt }],
-      }).ok,
-      prompt,
-    );
-  }
-  for (const text of [
-    'B 是正确答案。',
-    '第二项为正确的答案。',
-    'B is the correct answer.',
-    '正确答案是 12，你同意吗？',
-    '正确选项：B',
-  ]) {
-    reject(
-      openingContext,
-      { ...input, panels: [{ ...input.panels[0], voiceover: text }] },
-      /reveals the answer/,
-    );
-  }
+test('hard redline #2: maxLessonTurns triggers deterministic close without broadcasting unverified jargon', () => {
+  const played = Array.from({ length: maxLessonTurns }, (_, i) => ({
+    type: 'ask' as const,
+    step_id: i + 1,
+    card_id: `ask-${i + 1}`,
+    mode: 'open' as const,
+    stage: 'we_do' as const,
+    prompt: `第 ${i + 1} 轮问题`,
+  }));
+  const atLimit: TeacherTurnContext = {
+    ...answeredContext,
+    played,
+    input: { kind: 'answer', ask_step_id: maxLessonTurns, text: '我再想想。' },
+    progress: { ...answeredContext.progress, highWater: maxLessonTurns },
+  };
+  assert.equal(teacherTurnPolicy(atLimit).mode, 'turn-limit-close');
+  const closed = compileTeacherTurn(atLimit);
+  assert.ok(closed.ok);
+  assert.doesNotMatch(JSON.stringify(closed.actions), /未验证|不算过关/);
+  assert.ok(closed.actions.some(({ type }) => type === 'keypoint_unverified'));
 });
 
-test('compound perfunctory/lazy replies trigger low-effort signal and never pass mastery', () => {
-  const askStepId = answeredContext.input.kind === 'answer' ? answeredContext.input.ask_step_id : 6;
+test('no stage_rejected or revealsOpeningAnswer blocking on direct worked examples in i_do', () => {
+  const workedExample = compileTeacherTurn(openingContext, {
+    stage: 'i_do',
+    say: ['我们先用 4 块积木做个完整示范：4 块正好分成 2 对，最终结果是偶数。'],
+    board: { title: '完整示范', content: '4 块 = 2 对 + 0 块（偶数）' },
+    ask: '换成 5 块积木，你觉得会多出几块？',
+  });
+  assert.ok(workedExample.ok);
+});
+
+test('compound perfunctory/lazy replies trigger low-effort signal while substantive answers do not', () => {
   for (const text of ['直接告诉我答案吧，我懒得算', '随便，继续吧', '懒得想了']) {
-    const input = { kind: 'answer' as const, ask_step_id: askStepId, text };
+    const input = { kind: 'answer' as const, ask_step_id: 10, text };
     assert.equal(effortSignal(input), 'low', text);
-    const out = compileTeacherTurn(
-      { ...answeredContext, input },
-      {
-        ...scene('low_effort'),
-        next_ask: {
-          prompt: '先挑一个直觉：7 分成两两一组，最后会怎样？',
-          options: ['正好分完', '多出一个'],
-        },
-      },
-    );
-    assert.ok(out.ok, out.ok ? undefined : out.reasons.join('\n'));
-    assert.equal(out.progress.lowEffortStreak, 1, text);
-    reject({ ...verifiedContext, input: { kind: 'answer', ask_step_id: 10, text } }, masteredScene);
+    assert.equal(isStuckOrLowEffort(input), true, text);
   }
-  // A substantive answer mentioning a casual word must NOT be misclassified as low-effort.
   assert.equal(
     effortSignal({ kind: 'answer', ask_step_id: 2, text: '我觉得是3，随便猜的' }),
     undefined,
+  );
+  assert.equal(
+    isStuckOrLowEffort({ kind: 'answer', ask_step_id: 2, text: '我觉得是3，因为两两配对剩一块' }),
+    false,
   );
 });

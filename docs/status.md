@@ -1,7 +1,16 @@
 # 当前状态
 
-- **当前里程碑**　M0–M3 已收官：完成与 `eduharness-ts` 的双项目真评测闭环验真；本仓进入 UI 与业务功能冻结态（M4 建课联网检索已搁置，保留 `LessonBasis` 扩展槽位）。新增付费试学须另获预算授权。
-- **最后更新**　2026-11-29
+- **当前里程碑**　M0–M3 及**教师交互层重构（对话为主 + 持久白板 + 宏观三阶段，Slice 0–3）**已全部收官，仓库进入重构后稳定态（M4 建课联网检索仍搁置，保留 `LessonBasis` 扩展槽位）。新增付费试学或双轨真机裁判须另获预算授权。
+- **最后更新**　2026-11-30
+
+## 教师交互层重构验收证据（Slice 0–3）
+
+设计边界与取舍见 [教师交互层重构方案](plans/dialogue-first-refactor.md)。
+
+- **Slice 0（`4cbc1f3`）**：统一裁判投影口径（补齐 `graph-ir` 文本摘要、清除状态噪音），并向模拟学生透传已上屏的 `speak` 动作。
+- **Slice 1（`a325db8`）**：落地精简原子回合 Schema（`say[]` + 可选 `board`/`diagram`/`choices`）、`I do / We do / You do` 宏观三阶段与上下文软提醒、数值/收尾护栏加固，以及 `scripts/slice1-metrics.mjs` 量化脚本。
+- **Slice 2（前端“1v1 课桌”重构）**：上线常驻对话流（`DialogueFeed`）与持久白板草稿纸（`projectPersistentBoard` / `projectDialogueFeed`），去投影并统一象牙棉纸出版书房视觉；离线浏览器验证（`v2-slice2/redesign/receipt.json`）在 1440×900 与 390×844 下通过 Scene A–D、胶囊防遮挡、0 溢出与打断后刷新 100% 一致性（0 console/page 报错、0 外网请求）。
+- **Slice 3（收官门禁）**：全量 `pnpm run check`（静态门禁 + 生产构建 + 单元/集成/Playwright E2E）**385 项通过、0 失败、0 跳过**；付费真机双轨裁判（`e2-dual-track-v1`）待另行授权预算后按需补跑。
 
 收据、SQLite、HTML 报告及截图位于本机 `C:\tmp\eduharness-studio\`；下列证据路径相对此目录。
 

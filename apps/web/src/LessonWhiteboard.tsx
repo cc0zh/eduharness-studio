@@ -4,12 +4,13 @@ import {
   projectKeypointProgress,
   projectPlayedDialogue,
 } from '@eduharness-studio/engine';
-import { RotateCcw } from 'lucide-react';
+import { ChevronDown, ChevronUp, MessageSquareText, RotateCcw } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { useRead } from '@/lib/courses';
 import { cn } from '@/lib/utils';
 import { BoardStage } from './BoardStage';
+import { DialogueFeed } from './DialogueFeed';
 import { EditorialSkeleton } from './EditorialSkeleton';
 import { LessonProgress } from './LessonProgress';
 import {
@@ -18,14 +19,8 @@ import {
   locateEvidence,
   teacherNumbers,
 } from './lesson-evidence';
-import {
-  type BoardPage,
-  latestCaption,
-  projectBoard,
-  shouldFollowLatestPage,
-} from './lesson-playback';
-import { readPagePreference, writePagePreference } from './lesson-view-preferences';
-import { PlaybackControls } from './PlaybackControls';
+import { latestCaption, projectDialogueFeed, projectPersistentBoard } from './lesson-playback';
+import { CanvasOverlayBar, PlaybackControls } from './PlaybackControls';
 import { RecordSheet } from './RecordSheet';
 import { useLessonPlayback } from './useLessonPlayback';
 import { XRayDrawer } from './XRayDrawer';
@@ -72,6 +67,9 @@ function PlayingLesson({
   const playback = useLessonPlayback(path);
   const { sessionId } = playback;
   const [selection, setSelection] = useState<{ sessionId: string; target: EvidenceTarget }>();
+  const [focusedCardId, setFocusedCardId] = useState<string>();
+  const [mobileBoardOpen, setMobileBoardOpen] = useState(true);
+
   useEffect(() => {
     if (!xrayOpen) setSelection(undefined);
   }, [xrayOpen]);
@@ -102,12 +100,16 @@ function PlayingLesson({
   }, [playback]);
 
   const target = xrayOpen && selection?.sessionId === sessionId ? selection?.target : undefined;
-  const pages = projectBoard(playback.played);
+  const { pages, droppedHighlights } = projectPersistentBoard(playback.played);
+  const feedItems = projectDialogueFeed(playback.played, playback.records);
   const dialogue = xrayOpen ? projectPlayedDialogue(playback.played, playback.records) : undefined;
   function select(number: number, source: PlayedDialogue, preferredStep?: number) {
     if (!sessionId) return;
     const found = locateEvidence(source, number, playback.played, pages, preferredStep);
-    if (found) setSelection({ sessionId, target: found });
+    if (found) {
+      setMobileBoardOpen(true);
+      setSelection({ sessionId, target: found });
+    }
   }
   const evidence: EvidenceView | undefined = dialogue
     ? {
@@ -129,7 +131,7 @@ function PlayingLesson({
   return (
     <div
       className={cn(
-        'flex min-w-0 flex-col overflow-hidden',
+        'editorial-paper flex min-w-0 flex-col overflow-hidden lg:flex-row lg:gap-4 lg:p-3.5',
         xrayOpen
           ? 'h-[calc(100dvh-3.5rem-var(--lesson-xray-short-height))] lg:mr-[var(--lesson-xray-width)] lg:h-[calc(100dvh-3.5rem)]'
           : 'h-[calc(100dvh-3.5rem)]',
@@ -139,77 +141,126 @@ function PlayingLesson({
       data-played-step={lastAction?.step_id ?? 0}
       data-played-action={lastAction?.type ?? 'waiting'}
     >
-      <div
-        className="min-h-0 flex-1 overflow-y-auto overscroll-contain [scrollbar-gutter:stable]"
-        data-lesson-stage
-      >
-        <div className="mx-auto max-w-[84rem] px-4 pt-3.5 pb-6 sm:px-7 sm:pt-4">
-          <section aria-labelledby="lesson-title" className="border-b border-border pb-3">
-            <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-2">
-              <div className="min-w-0">
-                <h1
-                  id="lesson-title"
-                  className="font-serif text-lg font-semibold tracking-tight text-ink sm:text-[21px] [overflow-wrap:anywhere]"
-                >
-                  {title}
-                </h1>
-                <p className="mt-0.5 max-w-3xl text-xs leading-relaxed text-muted">{summary}</p>
-              </div>
-              <div className="flex flex-wrap items-center gap-1.5">
-                <RecordSheet
-                  key={sessionId}
-                  records={playback.records}
-                  numbers={dialogue?.recordTurnNumbers}
-                  evidence={evidence}
-                />
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  disabled={!playback.canRestart}
-                  onClick={() => void playback.restart()}
-                >
-                  <RotateCcw className="size-3.5" aria-hidden="true" />
-                  重新开始本课
-                </Button>
-              </div>
-            </div>
-            <div className="mt-2.5">
+      {/* 左侧主区域（约 74%）：留白持久大白板 + 悬浮胶囊顶栏 + 底部轻浮字幕/节拍 */}
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+        {/* 悬浮胶囊顶栏 */}
+        <header className="shrink-0 px-2.5 pt-2 pb-1.5 lg:px-4 lg:pt-1 lg:pb-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1 rounded-2xl border border-border/85 bg-surface/95 px-3.5 py-1.5 backdrop-blur-xs sm:rounded-full">
+              <h1
+                id="lesson-title"
+                className="font-serif text-sm font-semibold tracking-tight text-ink sm:text-[15px] [overflow-wrap:anywhere]"
+                title={summary}
+              >
+                {title}
+              </h1>
+              <span className="hidden h-3.5 w-px bg-border sm:inline-block" aria-hidden="true" />
               <LessonProgress keypoints={progress.keypoints} currentIndex={progress.currentIndex} />
             </div>
-          </section>
 
-          <div className="mt-3.5">
-            {sessionId ? (
-              <SessionBoard
+            <div className="flex flex-wrap items-center gap-1 rounded-full border border-border/85 bg-surface/95 px-1.5 py-1 backdrop-blur-xs">
+              <RecordSheet
                 key={sessionId}
-                sessionId={sessionId}
-                pages={pages}
-                playedStep={lastAction?.step_id ?? 0}
+                records={playback.records}
+                numbers={dialogue?.recordTurnNumbers}
                 evidence={evidence}
-                clearSelection={() => setSelection(undefined)}
               />
-            ) : !playback.end ? (
-              <EditorialSkeleton label="正在恢复本课白板…" rows={3} />
-            ) : null}
+              <Button
+                variant="ghost"
+                size="sm"
+                disabled={!playback.canRestart}
+                onClick={() => void playback.restart()}
+              >
+                <RotateCcw className="size-3.5" aria-hidden="true" />
+                重新开始本课
+              </Button>
+              <button
+                type="button"
+                onClick={() => setMobileBoardOpen((open) => !open)}
+                className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-full px-2 text-xs text-ink-secondary hover:bg-surface-recessed lg:hidden"
+              >
+                {mobileBoardOpen ? (
+                  <>
+                    收起白板 <ChevronUp className="size-3" aria-hidden="true" />
+                  </>
+                ) : (
+                  <>
+                    展开白板 <ChevronDown className="size-3" aria-hidden="true" />
+                  </>
+                )}
+              </button>
+            </div>
           </div>
+        </header>
+
+        {/* 无边框大留白画布 */}
+        <div
+          className={cn(
+            'min-h-0 flex-1 overflow-y-auto overscroll-contain px-2.5 pt-2 pb-4 sm:px-6 lg:px-10 lg:pt-4 lg:[scrollbar-gutter:stable]',
+            mobileBoardOpen
+              ? 'min-h-[8rem] max-h-[38dvh] lg:min-h-0 lg:max-h-none'
+              : 'hidden lg:block',
+          )}
+          data-lesson-stage
+        >
+          {sessionId ? (
+            <BoardStage
+              key={sessionId}
+              pages={pages}
+              droppedHighlights={droppedHighlights}
+              focusedCardId={focusedCardId}
+              evidence={evidence}
+            />
+          ) : !playback.end ? (
+            <EditorialSkeleton label="正在恢复本课白板…" rows={3} />
+          ) : null}
         </div>
+
+        {/* 白板左下角轻控制 + 底部轻浮字幕 */}
+        <CanvasOverlayBar
+          playback={playback}
+          caption={caption?.text ?? '老师正在整理白板…'}
+          ask={ask}
+          captionEvidence={
+            evidence && {
+              number: activeCaptionNumber,
+              selected: Boolean(target?.caption),
+              contextual: target?.number !== activeCaptionNumber,
+              select: (number) => evidence.select(number, caption?.step_id),
+              clear: () => setSelection(undefined),
+            }
+          }
+        />
       </div>
 
-      <PlaybackControls
-        key={`playback-${sessionId}`}
-        playback={playback}
-        caption={caption?.text ?? '老师正在整理白板…'}
-        ask={ask}
-        captionEvidence={
-          evidence && {
-            number: activeCaptionNumber,
-            selected: Boolean(target?.caption),
-            contextual: target?.number !== activeCaptionNumber,
-            select: (number) => evidence.select(number, caption?.step_id),
-            clear: () => setSelection(undefined),
-          }
-        }
-      />
+      {/* 右侧对话栏（约 26%）：纯平棉纸边框，无阴影，对话历史 + 底部常驻输入框 */}
+      <aside
+        aria-label="对话流"
+        className="flex min-h-0 flex-1 flex-col overflow-hidden border-t border-border bg-surface shadow-none lg:w-[380px] lg:flex-none lg:shrink-0 lg:rounded-2xl lg:border lg:border-border xl:w-[408px]"
+      >
+        <div className="hidden shrink-0 items-center justify-between border-b border-border-faint/90 bg-surface px-4 py-3 lg:flex">
+          <div className="flex items-center gap-2 text-[13.5px] font-medium tracking-tight text-ink">
+            <MessageSquareText className="size-3.5 text-accent/85" aria-hidden="true" />
+            <span className="font-serif">对话历史</span>
+          </div>
+          <span className="rounded-full border border-border-faint bg-canvas px-2 py-0.5 font-mono text-[10.5px] tabular-nums text-muted">
+            {feedItems.length}
+          </span>
+        </div>
+
+        <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-3.5 py-3.5 sm:px-4 [scrollbar-gutter:stable]">
+          <DialogueFeed
+            items={feedItems}
+            evidence={evidence}
+            onFocusCard={(cardId) => {
+              setMobileBoardOpen(true);
+              setFocusedCardId(cardId);
+            }}
+          />
+        </div>
+
+        <PlaybackControls key={`playback-${sessionId}`} playback={playback} ask={ask} />
+      </aside>
 
       {dialogue && (
         <XRayDrawer
@@ -226,39 +277,5 @@ function PlayingLesson({
         {unverifiedCount > 0 && `，${unverifiedCount} 个未验证`}
       </span>
     </div>
-  );
-}
-
-function SessionBoard({
-  sessionId,
-  pages,
-  playedStep,
-  evidence,
-  clearSelection,
-}: {
-  sessionId: string;
-  pages: BoardPage[];
-  playedStep: number;
-  evidence?: EvidenceView;
-  clearSelection: () => void;
-}) {
-  const [pinned, setPinned] = useState(() => readPagePreference(sessionId));
-  const latest = pages.length - 1;
-  const pinnedIndex = pages.findIndex(({ id }) => id === pinned?.id);
-  const pageIndex =
-    evidence?.target?.pageIndex ??
-    (pinnedIndex >= 0 && !shouldFollowLatestPage(pinned, playedStep) ? pinnedIndex : latest);
-  return (
-    <BoardStage
-      pages={pages}
-      pageIndex={pageIndex}
-      evidence={evidence}
-      onPageChange={(index) => {
-        clearSelection();
-        const page = index === latest ? null : { id: pages[index].id, step: playedStep };
-        writePagePreference(sessionId, page);
-        setPinned(page);
-      }}
-    />
   );
 }

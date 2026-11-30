@@ -166,36 +166,31 @@ test('geometry mode avoids overlapping base label "底边 b" and altitude foot l
   }
 });
 
-test('inline diagram.spec compiles synchronously with zero extra model calls and enforces opening_reveal', async () => {
+test('inline diagram.spec compiles synchronously with zero extra model calls', async () => {
   const faux = localFaux();
   const turn: TeacherTurnOutput = {
-    diagnosis: { status: 'opening', summary: '建立结构图', strategy: '直观展示节点关系' },
-    panels: [
-      {
-        title: '底边与垂高',
-        content: '三角形面积由底边和对应垂高决定。',
-        voiceover: '看图中的底边和虚线垂高。',
-        diagram: {
-          diagram_kind: 'geometry',
-          description: '三角形底边与垂高示意',
-          spec: {
-            kind: 'geometry',
-            points: [
-              { id: 'A', x: 15, y: 80, label: 'A' },
-              { id: 'B', x: 85, y: 80, label: 'B' },
-              { id: 'C', x: 50, y: 20, label: 'C', highlight: true },
-              { id: 'H', x: 50, y: 80, label: 'H' },
-            ],
-            segments: [
-              { from: 'A', to: 'B', label: '底边' },
-              { from: 'C', to: 'H', label: '垂高', dashed: true, highlight: true },
-            ],
-            right_angle: { vertex: 'H', a: 'C', b: 'B' },
-          },
-        },
+    stage: 'i_do',
+    say: ['看图中的底边和虚线垂高。'],
+    diagram: {
+      title: '底边与垂高',
+      diagram_kind: 'geometry',
+      description: '三角形底边与垂高示意',
+      spec: {
+        kind: 'geometry',
+        points: [
+          { id: 'A', x: 15, y: 80, label: 'A' },
+          { id: 'B', x: 85, y: 80, label: 'B' },
+          { id: 'C', x: 50, y: 20, label: 'C', highlight: true },
+          { id: 'H', x: 50, y: 80, label: 'H' },
+        ],
+        segments: [
+          { from: 'A', to: 'B', label: '底边' },
+          { from: 'C', to: 'H', label: '垂高', dashed: true, highlight: true },
+        ],
+        right_angle: { vertex: 'H', a: 'C', b: 'B' },
       },
-    ],
-    next_ask: { prompt: '顶点平行移动时，哪段长度不变？' },
+    },
+    ask: '顶点平行移动时，哪段长度不变？',
   };
   faux.setResponses([fauxResult(turn)]);
 
@@ -290,33 +285,32 @@ test('structure diagram supports up to 8 nodes in 2-row flow layout without hori
 
 test('normalizeTeacherTurn strips blank optional fields inside diagram.spec union members', () => {
   const raw = {
-    diagnosis: { status: 'opening', summary: '展示最短路反例', strategy: '先看三条边' },
-    panels: [
-      {
-        title: '三条带权边',
-        content: '从 S 到 B 花 2，从 S 到 C 花 5，从 C 到 B 花 -7。',
-        diagram: {
-          diagram_kind: 'structure',
-          description: '负权边示意',
-          spec: {
-            kind: 'structure',
-            layout: 'flow',
-            caption: '',
-            nodes: [
-              { id: 'S', label: 'S', sublabel: '' },
-              { id: 'B', label: 'B', sublabel: '   ' },
-              { id: 'C', label: 'C' },
-            ],
-            edges: [
-              { from: 'S', to: 'B', label: '2' },
-              { from: 'S', to: 'C', label: '' },
-              { from: 'C', to: 'B', label: '-7', highlight: true },
-            ],
-          },
-        },
+    stage: 'i_do',
+    say: ['先看这三条带权边。'],
+    board: {
+      title: '三条带权边',
+      content: '从 S 到 B 花 2，从 S 到 C 花 5，从 C 到 B 花 -7。',
+    },
+    diagram: {
+      diagram_kind: 'structure',
+      description: '负权边示意',
+      spec: {
+        kind: 'structure',
+        layout: 'flow',
+        caption: '',
+        nodes: [
+          { id: 'S', label: 'S', sublabel: '' },
+          { id: 'B', label: 'B', sublabel: '   ' },
+          { id: 'C', label: 'C' },
+        ],
+        edges: [
+          { from: 'S', to: 'B', label: '2' },
+          { from: 'S', to: 'C', label: '' },
+          { from: 'C', to: 'B', label: '-7', highlight: true },
+        ],
       },
-    ],
-    next_ask: { prompt: '如果先锁住 B=2，会漏掉什么？' },
+    },
+    ask: '如果先锁住 B=2，会漏掉什么？',
   };
   const normalized = normalizeTeacherTurn(raw);
   const compiled = compileTeacherTurn(context, normalized);
