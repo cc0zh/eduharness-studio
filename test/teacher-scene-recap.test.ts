@@ -123,7 +123,14 @@ for (const mode of ['natural', 'interrupt', 'offline'] as const) {
     const projected = projectPlayedDialogue(complete.playedActions, complete.records)
       .turns.map(({ text }) => text)
       .join('\n');
-    assert.match(projected, /每组两块，八块能分四组/);
+    assert.ok(
+      complete.playedActions.some(
+        (action) =>
+          action.type === 'keypoint_complete' && action.summary === '每组两块，八块能分四组。',
+      ),
+    );
+    assert.match(projected, /四组正好配完。/);
+    assert.doesNotMatch(projected, /\[过关\]|\[要点过关\]|\[要点未验证\]/);
     assert.equal(projected.includes(recapLine), mode === 'natural');
     assert.equal(projected.includes(closingLine), mode === 'interrupt');
   });

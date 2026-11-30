@@ -69,7 +69,6 @@ test('judge intro is deterministic and every later message comes from the X-Ray 
       ['m1', 'learner', 0],
       ['m2', 'teacher', 1],
       ['m3', 'learner', 1],
-      ['m4', 'teacher', 2],
     ],
   );
   assert.deepEqual(
@@ -84,8 +83,10 @@ test('judge intro is deterministic and every later message comes from the X-Ray 
   assert.ok(transcript[1].text.includes(`${fraction}\n[图示: 线段图] 公式: ${fraction}`));
   assert.match(transcript[1].text, /\[提问\] 哪份更长？\n选项: 第一份 \/ 第二份/);
   assert.equal(transcript[2].text, '[含插话]\n第一份\n请换种方式讲。');
-  assert.equal(transcript[3].text, '[要点未验证]\n[过关] 同样长才可比较');
-  assert.doesNotMatch(JSON.stringify(transcript), /UNPLAYED_TAIL_CANARY|RAW_MARKUP_NOT_EVIDENCE/);
+  assert.doesNotMatch(
+    JSON.stringify(transcript),
+    /UNPLAYED_TAIL_CANARY|RAW_MARKUP_NOT_EVIDENCE|\[过关\]|\[要点过关\]|\[要点未验证\]/,
+  );
 });
 
 test('keeps a real cursor-0 interruption with the opening goal, not a fake teacher reply', () => {
@@ -102,19 +103,171 @@ test('three messages are accepted when the real answer has no played reply yet',
   assert.deepEqual(transcript.at(-1), { id: 'm3', role: 'learner', turn: 1, text: answer.text });
 });
 
-test('public turns retain a completion without a summary alongside speech', () => {
+test('public turns strip keypoint machine noise while preserving speech and alternating turns', () => {
   const played: Action[] = [
     ...frames.slice(0, 3),
     { type: 'speak', step_id: 4, text: '核对解释。' },
-    { type: 'keypoint_complete', step_id: 5, keypoint_id: 'recognition' },
+    { type: 'keypoint_complete', step_id: 5, keypoint_id: 'recognition', summary: '内部结论' },
+    { type: 'keypoint_unverified', step_id: 6, keypoint_id: 'comparison' },
   ];
   const records = [answer];
-  const transcript = projectEvidenceMessages({ ...input, played, records, lastPlayedStepId: 5 });
-  assert.equal(transcript.at(-1)?.text, '核对解释。\n[要点过关]');
-  assert.equal(projectPlayedDialogue(played, records).turns.at(-1)?.text, transcript.at(-1)?.text);
+  const transcript = projectEvidenceMessages({ ...input, played, records, lastPlayedStepId: 6 });
+  assert.equal(transcript.at(-1)?.text, '核对解释。');
+  assert.equal(projectPlayedDialogue(played, records).turns.at(-1)?.text, '核对解释。');
   assert.equal(
     projectPlayedDialogue(played, records, 'teacher-context').turns.at(-1)?.text,
     '核对解释。',
+  );
+  assert.doesNotMatch(JSON.stringify(transcript), /\[过关\]|\[要点过关\]|\[要点未验证\]/);
+});
+
+test('graph actions project concise graph-ir, legacy diagram, and compiled SVG text summaries', () => {
+  const structureSpec = {
+    kind: 'structure' as const,
+    layout: 'flow' as const,
+    nodes: [
+      { id: 's', label: '起点 S' },
+      { id: 'c', label: '中转 C', sublabel: '权重 5' },
+      { id: 'b', label: '终点 B' },
+    ],
+    edges: [
+      { from: 's', to: 'c', label: '+5' },
+      { from: 'c', to: 'b', label: '-7' },
+    ],
+    caption: '负权边改写最短路',
+  };
+  const distributionSpec = {
+    kind: 'distribution' as const,
+    items: [
+      { label: '甲组重症', value: 90 },
+      { label: '乙组重症', display: '25%' },
+    ],
+    unit: '%',
+    caption: '病例构成差异',
+  };
+  const geometrySpec = {
+    kind: 'geometry' as const,
+    points: [
+      { id: 'A', x: 10, y: 80, label: 'A' },
+      { id: 'H', x: 50, y: 80, label: '垂足 H' },
+      { id: 'C', x: 50, y: 20, label: 'C' },
+    ],
+    segments: [
+      { from: 'A', to: 'H', label: '底边' },
+      { from: 'C', to: 'H', label: '高 h' },
+    ],
+    right_angle: { vertex: 'H', a: 'A', b: 'C' },
+  };
+  const played: Action[] = [
+    {
+      type: 'graph',
+      step_id: 1,
+      column: 1,
+      card_id: 'g1',
+      title: '路径结构',
+      svg_markup: '<svg/>',
+      ...({ spec: structureSpec } as Record<string, unknown>),
+    },
+    {
+      type: 'graph',
+      step_id: 2,
+      column: 2,
+      card_id: 'g2',
+      title: '构成分布',
+      svg_markup: '<svg/>',
+      ...({ spec: distributionSpec } as Record<string, unknown>),
+    },
+    {
+      type: 'graph',
+      step_id: 3,
+      column: 3,
+      card_id: 'g3',
+      title: '垂线几何',
+      svg_markup: '<svg/>',
+      ...({ spec: geometrySpec } as Record<string, unknown>),
+    },
+    {
+      type: 'graph',
+      step_id: 4,
+      column: 1,
+      card_id: 'g4',
+      title: '旧结构图',
+      svg_markup: '<svg/>',
+      diagram: {
+        nodes: [
+          { id: 'x', label: '左表' },
+          { id: 'y', label: '右表' },
+        ],
+        edges: [{ from: 'x', to: 'y', label: 'LEFT JOIN' }],
+      },
+    },
+    {
+      type: 'graph',
+      step_id: 5,
+      column: 2,
+      card_id: 'g5',
+      title: '历史编译图',
+      svg_markup:
+        '<svg><rect/><text x="10" y="10">A 重症占比</text><text x="20" y="10">90%</text></svg>',
+    },
+    { type: 'ask', step_id: 6, card_id: 'a1', mode: 'open', prompt: '哪组占比更高？' },
+  ];
+  const transcript = projectEvidenceMessages({
+    ...input,
+    played,
+    records: [{ kind: 'answer', generation: 1, ask_step_id: 6, text: '甲组更高。' }],
+    lastPlayedStepId: 6,
+  });
+  const teacherText = transcript[1].text;
+  assert.match(
+    teacherText,
+    /图谱\(结构\): 起点 S -\[\+5\]-> 中转 C\(权重 5\)；中转 C\(权重 5\) -\[-7\]-> 终点 B；说明: 负权边改写最短路/,
+  );
+  assert.match(teacherText, /图谱\(分布\): 甲组重症 90%；乙组重症 25%；说明: 病例构成差异/);
+  assert.match(
+    teacherText,
+    /图谱\(几何\): 点: A、H\(垂足 H\)、C；线段: A-垂足 H\(底边\)、C-垂足 H\(高 h\)；直角: ∠AHC/,
+  );
+  assert.match(teacherText, /图谱\(结构\): 左表 -\[LEFT JOIN\]-> 右表/);
+  assert.match(teacherText, /图谱: A 重症占比 · 90%/);
+});
+
+test('bookkeeping-only teacher turns between learner inputs merge cleanly without breaking alternation', () => {
+  const played: Action[] = [
+    ...frames.slice(0, 3),
+    { type: 'keypoint_unverified', step_id: 4, keypoint_id: 'recognition' },
+    { type: 'speak', step_id: 5, text: '我们换个角度看。' },
+  ];
+  const secondInterrupt: LessonRecord = {
+    kind: 'interrupt',
+    generation: 3,
+    previous_generation: 2,
+    last_played_step_id: 4,
+    truncated_step_ids: [],
+    intent: 'explain',
+    text: '再举个例子。',
+  };
+  const dialogue = projectPlayedDialogue(played, [answer, secondInterrupt]);
+  assert.deepEqual(
+    dialogue.turns.map(({ role }) => role),
+    ['teacher', 'learner', 'teacher'],
+  );
+  assert.equal(dialogue.turns[1].text, '第一份\n再举个例子。');
+  assert.deepEqual(dialogue.recordTurnNumbers, [2, 2]);
+  const transcript = projectEvidenceMessages({
+    ...input,
+    played,
+    records: [answer, secondInterrupt],
+    lastPlayedStepId: 5,
+  });
+  assert.deepEqual(
+    transcript.map(({ role, turn }) => [role, turn]),
+    [
+      ['learner', 0],
+      ['teacher', 1],
+      ['learner', 1],
+      ['teacher', 2],
+    ],
   );
 });
 

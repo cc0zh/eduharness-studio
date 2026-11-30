@@ -203,7 +203,8 @@ test('real HTTP demo + faux lesson batch: X-Ray parity, confirmed playback only,
     fauxCell.transcript[0].text,
     /奇偶性[\s\S]+五块积木[\s\S]+能用配对说明落单。[\s\S]+用桌上的物件进行配对。/,
   );
-  assert.match(fauxCell.transcript.at(-1)?.text ?? '', /\[过关\] 七块组成三对，再余一块。/);
+  assert.equal(fauxCell.transcript.at(-1)?.text, '你用配对解释了没有伙伴的那块。');
+  assert.doesNotMatch(JSON.stringify(fauxCell.transcript), /\[过关\]|\[要点过关\]|\[要点未验证\]/);
   assert.deepEqual(
     batch.manifest.sessions.map(({ sessionId, last_played_step_id }) => [
       sessionId,

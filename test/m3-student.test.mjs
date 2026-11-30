@@ -30,7 +30,7 @@ const snapshot = {
   keypoints: [{ title: '私有规划' }],
 };
 
-test('M3 student gets only acknowledged whiteboard material and the current question', async () => {
+test('M3 student gets only acknowledged whiteboard material, speech and the current question', async () => {
   const signal = new AbortController().signal;
   const student = createLiveStudent(
     {
@@ -38,6 +38,7 @@ test('M3 student gets only acknowledged whiteboard material and the current ques
         assert.match(input.prompt, /行为阶段：near_transfer/);
         assert.deepEqual(JSON.parse(input.prompt.split('\n').at(-1)), {
           board: [{ type: 'board', title: '价格', content: '乙店折后 7 元', formula: '10-3' }],
+          speech: [],
           ask: { prompt: played[3].prompt, options: ['十元', '七元'] },
         });
         assert.doesNotMatch(
@@ -147,4 +148,76 @@ test('M3 student low-effort prompts guide short perfunctory replies aligned with
   await student('low_effort_again', snapshot, new AbortController().signal);
   assert.match(prompts[0], /仅限原样使用.*(?:继续|直接讲吧)/);
   assert.match(prompts[1], /仅限原样使用.*(?:随便|继续)/);
+});
+
+test('M3 student reads acknowledged speak beats, scans them for credentials, and supports open terminal handoff beats', async () => {
+  const signal = new AbortController().signal;
+  const speakOnlySnapshot = {
+    state: 'handoff',
+    askStep: null,
+    last_played_step_id: 2,
+    playedActions: [
+      { type: 'speak', step_id: 1, text: '先别急着算公式，我们只看方向和步长。' },
+      { type: 'speak', step_id: 2, text: '你觉得如果步长太大，下一步会落到哪里？' },
+      { type: 'speak', step_id: 3, text: '未确认的后续口语' },
+    ],
+  };
+  let seenView;
+  const student = createLiveStudent(
+    {
+      async generate(input) {
+        seenView = JSON.parse(input.prompt.split('\n').at(-1));
+        assert.doesNotMatch(input.prompt, /未确认的后续口语/);
+        return { value: { text: '可能会直接跨过谷底落到另一边。' } };
+      },
+    },
+    [key],
+  );
+  const reply = await student('follow', speakOnlySnapshot, signal);
+  assert.equal(reply, '可能会直接跨过谷底落到另一边。');
+  assert.deepEqual(seenView, {
+    board: [],
+    speech: ['先别急着算公式，我们只看方向和步长。', '你觉得如果步长太大，下一步会落到哪里？'],
+    ask: { prompt: '你觉得如果步长太大，下一步会落到哪里？' },
+  });
+
+  // Open-ended ask beat (no options) with speak context.
+  const openAskSnapshot = {
+    state: 'handoff',
+    askStep: 2,
+    last_played_step_id: 2,
+    playedActions: [
+      { type: 'speak', step_id: 1, text: '先把两家店的总样本数摆在一起看。' },
+      { type: 'ask', step_id: 2, mode: 'open', prompt: '你会先比较哪两个数？' },
+    ],
+  };
+  await student('follow', openAskSnapshot, signal);
+  assert.deepEqual(seenView, {
+    board: [],
+    speech: ['先把两家店的总样本数摆在一起看。'],
+    ask: { prompt: '你会先比较哪两个数？' },
+  });
+
+  // Stale askStep on a terminal speak handoff is still refused.
+  await assert.rejects(
+    student('follow', { ...speakOnlySnapshot, askStep: 1 }, signal),
+    /on-screen interaction/,
+  );
+
+  // Credential inside speak text is refused before reaching the gateway.
+  const leakingSpeak = {
+    ...speakOnlySnapshot,
+    playedActions: [
+      { type: 'speak', step_id: 1, text: `泄露 ${key}` },
+      { type: 'speak', step_id: 2, text: '你怎么看？' },
+    ],
+  };
+  const guardStudent = createLiveStudent(
+    { generate: () => assert.fail('Unsafe speak text must not reach the gateway') },
+    [key],
+  );
+  await assert.rejects(guardStudent('follow', leakingSpeak, signal), {
+    status: 'student_failed',
+    message: 'unsafe_student_text',
+  });
 });
