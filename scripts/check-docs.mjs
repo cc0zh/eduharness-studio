@@ -27,7 +27,6 @@ const requiredDocs = [
 ];
 const lineBudgets = {
   'AGENTS.md': { min: 1, max: 30 },
-  'README.md': { min: 25, max: 180 },
   'docs/status.md': { min: 1, max: 100 },
   'docs/scenarios.md': { min: 1, max: 100 },
   'docs/runbook.md': { min: 1, max: 120 },

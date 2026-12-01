@@ -10,6 +10,7 @@
 - [术语表](glossary.md)（上限 60 行）— 两层课程结构、动作流与 X-Ray 词汇
 - [变更历史](history.md) — 按里程碑记录关键结论与验收证据
 - [路线图](plans/roadmap.md) — M0–M4 分阶段交付计划
+- [教师交互层重构方案](plans/dialogue-first-refactor.md) — 对话为主 + 持久白板 + 宏观三阶段与实证验收
 - [历史归档索引](archive/README.md) — 已结项规格与其他历史资料
 - [踩坑记录索引](learnings/README.md) — 按 `YYYY-MM/` 登记可复用的经验教训
 
